@@ -7,12 +7,23 @@ if(NOT OO_TOOLCHAIN)
     message(FATAL_ERROR "OO_PS4_TOOLCHAIN environment variable not set")
 endif()
 
-# host tools inside your container
-set(CMAKE_C_COMPILER /bin/clang-18)
-set(CMAKE_CXX_COMPILER /bin/clang++-18)
-set(CMAKE_LINKER /bin/ld.lld-18)
-set(CMAKE_AR /bin/llvm-ar-18)
-set(CMAKE_RANLIB /bin/llvm-ranlib-18)
+# Host compiler/binutils. Debian/Ubuntu (and the Docker builder) install
+# versioned binaries (clang-18); Arch and other rolling distros ship a single
+# unversioned clang (the README requires only "Clang 18+"). Prefer the
+# versioned names when present, fall back to the unversioned ones otherwise.
+if(EXISTS /usr/bin/clang-18)
+    set(CMAKE_C_COMPILER /usr/bin/clang-18)
+    set(CMAKE_CXX_COMPILER /usr/bin/clang++-18)
+    set(CMAKE_LINKER /usr/bin/ld.lld-18)
+    set(CMAKE_AR /usr/bin/llvm-ar-18)
+    set(CMAKE_RANLIB /usr/bin/llvm-ranlib-18)
+else()
+    set(CMAKE_C_COMPILER /usr/bin/clang)
+    set(CMAKE_CXX_COMPILER /usr/bin/clang++)
+    set(CMAKE_LINKER /usr/bin/ld.lld)
+    set(CMAKE_AR /usr/bin/llvm-ar)
+    set(CMAKE_RANLIB /usr/bin/llvm-ranlib)
+endif()
 
 # Match the old Makefile compile flags
 set(CMAKE_C_FLAGS_INIT
