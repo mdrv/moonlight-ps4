@@ -44,6 +44,7 @@ endif
 
 TOOLCHAIN_FILE := cmake/toolchain-ps4-$(CDIR).cmake
 TOOLS_DIR    := $(OO_PS4_TOOLCHAIN)/bin/$(CDIR)
+CMAKE_EXTRA_FLAGS ?=
 
 .PHONY: all clean ftp pkg
 
@@ -85,7 +86,7 @@ $(PKG_DIR)/sce_sys/param.sfo: config/config_pkg
 eboot.bin: $(BUILD_DIR)/$(PKG_NAME).elf
 	$(TOOLS_DIR)/create-fself -in=$< -out=$(BUILD_DIR)/$(PKG_NAME).oelf --eboot "eboot.bin" --paid 0x3800000000000011
 $(BUILD_DIR)/$(PKG_NAME).elf: $(SRCS) CMakeLists.txt
-	cmake -B $(BUILD_DIR) -DCMAKE_TOOLCHAIN_FILE=$(TOOLCHAIN_FILE) -DML_TARGET_NAME=$(PKG_NAME)
+	cmake -B $(BUILD_DIR) -DCMAKE_TOOLCHAIN_FILE=$(TOOLCHAIN_FILE) -DML_TARGET_NAME=$(PKG_NAME) $(CMAKE_EXTRA_FLAGS)
 	cmake --build $(BUILD_DIR)
 
 clean:

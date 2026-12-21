@@ -8,11 +8,23 @@ on:
       - 'docs/**'
   workflow_dispatch:
 
+# Stop superseded builds early (the newest push owns the artifact).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-24.04
     env:
       OO_PS4_TOOLCHAIN: /opt/OpenOrbis/PS4Toolchain
+      # ccache config (read by the CMake launcher during compiles).
+      # COMPILERCHECK=content is required on ephemeral runners: the default
+      # mtime check would produce ~0% hits because apt re-extracts clang-18
+      # with a fresh mtime every run.
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,7 +35,27 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-18 lld-18 llvm-18 cmake make python3-pyelftools
+          sudo apt-get install -y clang-18 lld-18 llvm-18 cmake make python3-pyelftools ccache
+
+      # actions/cache restores as the runner user, but /opt is root-owned on
+      # the GitHub images — without this, restoring /opt/OpenOrbis fails with
+      # "permission denied" on every cache hit.
+      - name: Prepare toolchain cache directory
+        run: |
+          sudo mkdir -p /opt/OpenOrbis
+          sudo chown -R "$(id -un):$(id -gn)" /opt/OpenOrbis
+
+      # One combined cache for toolchain + OpenGNM (both install under
+      # /opt/OpenOrbis). Explicit versioned key: never auto-invalidates; bump
+      # the -v1 suffix whenever the install procedure, toolchain version, or
+      # OpenGNM commit changes. Deliberately NO restore-keys: a key bump must
+      # produce a clean install, not a partially stale tree.
+      - name: Cache OpenOrbis toolchain + OpenGNM
+        id: openorbis-cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/OpenOrbis
+          key: openorbis-v0.5.4-opengnm-4b295ca-v1
 
       - name: Install libssl1.1 for OpenOrbis .NET tools (PkgTool.Core)
         run: |
@@ -34,6 +66,7 @@ jobs:
           sudo dpkg -i /tmp/libssl1.1.deb
 
       - name: Install OpenOrbis toolchain v0.5.4
+        if: steps.openorbis-cache.outputs.cache-hit != 'true'
         run: |
           wget -q https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz -O /tmp/tc.tar.gz
           sudo mkdir -p /opt
@@ -41,6 +74,7 @@ jobs:
           sudo chmod +x "$OO_PS4_TOOLCHAIN/bin/linux/"*
 
       - name: Build and install OpenGNM (4b295ca)
+        if: steps.openorbis-cache.outputs.cache-hit != 'true'
         run: |
           git clone https://github.com/PS4-OpenGNM/opengnm.git /tmp/opengnm
           cd /tmp/opengnm
@@ -50,8 +84,39 @@ jobs:
           sudo make install DESTDIR="$OO_PS4_TOOLCHAIN"
           sudo cp libopengnm.a "$OO_PS4_TOOLCHAIN/lib/"
 
+      # Fast-fail guard — a poisoned/partial cache fails here with a clear
+      # error instead of somewhere inside cmake/PkgTool.
+      - name: Verify OpenOrbis toolchain + OpenGNM
+        run: |
+          test -x "$OO_PS4_TOOLCHAIN/bin/linux/PkgTool.Core"
+          test -x "$OO_PS4_TOOLCHAIN/bin/linux/create-gp4"
+          test -x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
+          test -f "$OO_PS4_TOOLCHAIN/lib/libopengnm.a"
+
+      # Compiler cache. Per-branch key; restore-keys lets every other branch
+      # inherit the newest cache (restore-keys must literally be the key's
+      # prefix).
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-linux-${{ github.ref_name }}
+          restore-keys: |
+            ccache-linux-
+
+      # Route compiles through ccache via CMake launcher variables. The
+      # toolchain file hardcodes absolute /usr/bin/clang-18 paths, so a PATH
+      # masquerade would never intercept; these two variables are the only
+      # reliable hook, and they propagate to mbedtls, moonlight-common-c, enet
+      # and opus (none of them override the launcher).
       - name: Build PKG
-        run: CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)" make all
+        run: |
+          ccache --zero-stats
+          CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)" make all \
+            CMAKE_EXTRA_FLAGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+
+      - name: Show ccache stats
+        run: ccache -s -v
 
       - name: Upload PKG artifact
         uses: actions/upload-artifact@v4
