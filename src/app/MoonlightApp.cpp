@@ -3197,46 +3197,22 @@ void MoonlightApp::prepareStreamOverlay() {
     // NOTE: UiCompositor::clear(0,0,0,0) is a no-op (alpha 0 blends and does
     // not write), so the surface is memset to zero (transparent) directly.
     if (changed) {
-        // Clear the union of the previous and current active overlay bounds so
-        // an overlay that disappeared or moved is fully erased. The overlay
-        // panels do not overlap, so clearing each active panel's bounds is
-        // sufficient and far cheaper than clearing the whole 1920x1080 surface.
+        // Clear the ENTIRE overlay surface to transparent, not just the
+        // previous/current overlay bounds. An overlay can draw outside its
+        // declared bounds() (e.g. long hint lines overflowing the fixed hint
+        // panel, or a statistics row count drifting out of bounds()), and
+        // those stale pixels can never be erased by a bounds-based clear -
+        // they persist as ghosts whenever a different overlay is shown. The
+        // clear happens only on a content change (rare) and the whole surface
+        // is staged to WC_GARLIC immediately after, so the full-surface memset
+        // cost is negligible.
         uint8_t* overlayW = m_overlayCompositor->pixelsWritable();
         const uint32_t opitch = m_overlayCompositor->pitch();
         const uint32_t owidth = m_overlayCompositor->width();
         const uint32_t oheight = m_overlayCompositor->height();
-
-        auto clearOverlayRegion = [&](const ps4::Rect& r) {
-            int x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
-            if (x0 < 0) x0 = 0;
-            if (y0 < 0) y0 = 0;
-            if (x1 > static_cast<int>(owidth)) x1 = static_cast<int>(owidth);
-            if (y1 > static_cast<int>(oheight)) y1 = static_cast<int>(oheight);
-            if (x1 <= x0 || y1 <= y0) return;
-            for (int yy = y0; yy < y1; ++yy) {
-                memset(overlayW + static_cast<size_t>(yy) * opitch +
-                           static_cast<size_t>(x0) * 4,
-                       0, static_cast<size_t>(x1 - x0) * 4);
-            }
-        };
-
-        // Clear the previous active overlay bounds (so a disappearing/moving
-        // overlay is erased) and the current active overlay bounds.
-        if (m_prevOverlayScreen == ui::UiScreen::StreamExitHint) {
-            clearOverlayRegion(m_streamExitHintRenderer->bounds());
-        } else if (m_prevOverlayScreen == ui::UiScreen::StreamStatistics) {
-            clearOverlayRegion(m_streamStatisticsRenderer->bounds());
-        }
-        if (m_prevOverlayMouse.visible || m_prevOverlayMouse.poorConnection) {
-            clearOverlayRegion(m_mouseEmulationOverlayRenderer->bounds());
-        }
-        if (baseActive && screen == ui::UiScreen::StreamExitHint) {
-            clearOverlayRegion(m_streamExitHintRenderer->bounds());
-        } else if (baseActive && screen == ui::UiScreen::StreamStatistics) {
-            clearOverlayRegion(m_streamStatisticsRenderer->bounds());
-        }
-        if (mouseActive) {
-            clearOverlayRegion(m_mouseEmulationOverlayRenderer->bounds());
+        for (uint32_t yy = 0; yy < oheight; ++yy) {
+            memset(overlayW + static_cast<size_t>(yy) * opitch, 0,
+                   static_cast<size_t>(owidth) * 4);
         }
 
         if (baseActive && screen == ui::UiScreen::StreamExitHint) {

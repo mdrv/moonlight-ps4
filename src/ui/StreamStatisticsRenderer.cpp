@@ -91,7 +91,7 @@ ps4::Rect StreamStatisticsRenderer::bounds() const {
     // The statistics panel is at the top-left with a safe screen inset. The
     // panel background is drawn with a 10px outward margin around the content
     // area.
-    const int rowCount = 9;
+    const int rowCount = 10;
     const int contentH = static_cast<int>(padding() * 2.0f + rowCount * rowHeight());
     const int x = static_cast<int>(panelX()) - 10;
     const int y = static_cast<int>(panelY()) - 10;
@@ -133,9 +133,9 @@ void StreamStatisticsRenderer::render(const StreamStatisticsRenderState& state,
     // --- Semi-transparent dark panel background. ---------------------------
     // The compositor surface is transparent; this fills only the panel region
     // with a dark translucent color so the decoded video shows through.
-    // The battery row is drawn only when a report is available; the panel
-    // grows by one row in that case.
-    const int batteryRows = state.battery.empty() ? 0 : 1;
+    // The battery row is always drawn; when no battery report is available
+    // the value renders as "N/A" (drawRow maps empty values to "N/A").
+    const int batteryRows = 1;
     const int rowCount = 9 + batteryRows;
     const int contentH = static_cast<int>(padding() * 2.0f + rowCount * rowHeight());
     const ps4::Rect panel{static_cast<int>(panelX()) - 10,
@@ -146,8 +146,8 @@ void StreamStatisticsRenderer::render(const StreamStatisticsRenderState& state,
 
     // --- Statistics rows. ---------------------------------------------------
     // Row order: Resolution, FPS, Bitrate, Codec, Network, Jitter, Frame
-    // Decoding, Frame Presentation, Time per Frame, and the optional
-    // Controller Battery row (present only when a report is available).
+    // Decoding, Frame Presentation, Time per Frame, and the Controller
+    // Battery row (always present; "N/A" without a report).
     int rowIndex = 0;
     drawRow(UiStrings::kStatResolution, state.resolution, rowIndex,
             rowTop(rowIndex), comp);
@@ -173,10 +173,8 @@ void StreamStatisticsRenderer::render(const StreamStatisticsRenderState& state,
     drawRow(UiStrings::kStatFrameTotal, state.frameTotalTime, rowIndex,
             rowTop(rowIndex), comp);
     ++rowIndex;
-    if (batteryRows > 0) {
-        drawRow(UiStrings::kStatBattery, state.battery, rowIndex,
-                rowTop(rowIndex), comp);
-    }
+    drawRow(UiStrings::kStatBattery, state.battery, rowIndex,
+            rowTop(rowIndex), comp);
 }
 
 // ---------------------------------------------------------------------------

@@ -238,6 +238,8 @@ struct InputManager::Impl {
         uint64_t lastAccelUs = 0;
         uint64_t lastGyroUs = 0;
         PadBatteryInfo battery;
+        /// One-shot padprobe.log flag (first successful probe per run).
+        bool probeLogged = false;
     };
 
     static constexpr int kSlotCount = InputManager::kMaxControllers;
@@ -251,10 +253,11 @@ struct InputManager::Impl {
     /// Probe one slot's battery report. scePadGetControllerInformation is the
     /// only pad information query linked by the project; its undocumented
     /// tail bytes are the only candidate region for battery data. The probe
-    /// validates strictly (level 0..100, charge state 0..3) and rejects the
-    /// all-zero tail (firmware that does not fill it), degrading to an
-    /// invalid report rather than displaying nonsense.
-    void probePadBattery(PadSlot& slot) {
+    /// validates strictly (level 0..100, charge state 0..3, rejects the
+    /// all-zero tail), degrading to an invalid report rather than displaying
+    /// nonsense. The first successful probe per slot is logged to
+    /// /data/moonlight-mp/padprobe.log for field diagnosis.
+    void probePadBattery(PadSlot& slot, int slotIndex) {
         if (slot.padHandle < 0) {
             slot.battery = PadBatteryInfo();
             return;
@@ -269,8 +272,32 @@ struct InputManager::Impl {
         const uint8_t levelCandidate = info.unknown[0];
         const uint8_t stateCandidate = info.unknown[1];
         const bool zeroTail = (levelCandidate == 0 && stateCandidate == 0);
-        if (levelCandidate <= 100 && stateCandidate <= 3 &&
-            !(zeroTail && !slot.connected)) {
+        const bool valid = (levelCandidate <= 100 && stateCandidate <= 3 &&
+                            !zeroTail);
+        // Log the first successful probe per slot to /data/moonlight-mp/
+        // padprobe.log (one line per app run): the undocumented tail bytes
+        // are the only battery candidate, and the raw firmware report makes
+        // field diagnosis possible (FTP the file off the console).
+        if (!slot.probeLogged) {
+            slot.probeLogged = true;
+            FILE* pf = fopen("/data/moonlight-mp/padprobe.log", "a");
+            if (pf) {
+                fprintf(pf,
+                        "[padprobe] slot=%d connected=%d connType=%u devClass=%d ",
+                        slotIndex, static_cast<int>(info.connected),
+                        static_cast<unsigned>(info.connectionType),
+                        static_cast<int>(info.deviceClass));
+                fprintf(pf,
+                        "size=%u tail=%02x %02x %02x %02x %02x %02x %02x %02x ",
+                        static_cast<unsigned>(sizeof(OrbisPadInformation)),
+                        info.unknown[0], info.unknown[1], info.unknown[2],
+                        info.unknown[3], info.unknown[4], info.unknown[5],
+                        info.unknown[6], info.unknown[7]);
+                fprintf(pf, "valid=%d\n", valid ? 1 : 0);
+                fclose(pf);
+            }
+        }
+        if (valid) {
             slot.battery.valid = true;
             slot.battery.percent = levelCandidate;
             slot.battery.charging = (stateCandidate == 1);
@@ -668,7 +695,7 @@ void InputManager::poll() {
         std::lock_guard<std::mutex> lock(m_impl->padMutex);
         for (int i = 0; i < Impl::kSlotCount; ++i) {
             if (m_impl->slots[i].connected) {
-                m_impl->probePadBattery(m_impl->slots[i]);
+                m_impl->probePadBattery(m_impl->slots[i], i);
             }
         }
     }

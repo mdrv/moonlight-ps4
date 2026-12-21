@@ -1371,23 +1371,23 @@ bool UiManager::buildSettingsRenderState(SettingsRenderState& out) const {
     addRow("Check for Updates",
            kVerStr.c_str(),
            true, 8);
-    addRow("Speakers",
-           m_impl->settingsView.muteHostSpeakers ? "Muted" : "Unmuted",
-           true, 9);
-    addRow("Game Optimization",
-           m_impl->settingsView.optimizeGameSettings ? "On" : "Off",
-           true, 10);
-    char deadzoneStr[16];
-    snprintf(deadzoneStr, sizeof(deadzoneStr), "%d%%", m_impl->settingsView.stickDeadzonePercent);
-    addRow("Stick Deadzone", deadzoneStr, true, 11);
-    addRow("Swap Face Buttons",
-           m_impl->settingsView.swapFaceButtons ? "On" : "Off",
-           true, 12);
-    addRow("Gyro Motion",
-           m_impl->settingsView.gyroMotionEnabled ? "On" : "Off",
-           true, 13);
     addRow("Auto Update Check",
            m_impl->settingsView.autoUpdateCheck ? "On" : "Off",
+           true, 9);
+    addRow("Speakers",
+           m_impl->settingsView.muteHostSpeakers ? "Muted" : "Unmuted",
+           true, 10);
+    addRow("Game Optimization",
+           m_impl->settingsView.optimizeGameSettings ? "On" : "Off",
+           true, 11);
+    char deadzoneStr[16];
+    snprintf(deadzoneStr, sizeof(deadzoneStr), "%d%%", m_impl->settingsView.stickDeadzonePercent);
+    addRow("Stick Deadzone", deadzoneStr, true, 12);
+    addRow("Swap Face Buttons",
+           m_impl->settingsView.swapFaceButtons ? "On" : "Off",
+           true, 13);
+    addRow("Gyro Motion",
+           m_impl->settingsView.gyroMotionEnabled ? "On" : "Off",
            true, 14);
 
     out = std::move(state);
@@ -2613,12 +2613,15 @@ void UiManager::Impl::cycleSettingsRow(int rowIndex, int direction) {
         // Row 8 is "Check for Updates" (action handled on accept)
         break;
     case 9:
-        settingsView.muteHostSpeakers = !settingsView.muteHostSpeakers;
+        settingsView.autoUpdateCheck = !settingsView.autoUpdateCheck;
         break;
     case 10:
+        settingsView.muteHostSpeakers = !settingsView.muteHostSpeakers;
+        break;
+    case 11:
         settingsView.optimizeGameSettings = !settingsView.optimizeGameSettings;
         break;
-    case 11: {
+    case 12: {
         static const int kDeadzones[] = { 0, 5, 8, 10, 15, 20 };
         const int numDeadzones = static_cast<int>(sizeof(kDeadzones) / sizeof(kDeadzones[0]));
         int currentIndex = 2; // Default 8%
@@ -2632,14 +2635,11 @@ void UiManager::Impl::cycleSettingsRow(int rowIndex, int direction) {
         settingsView.stickDeadzonePercent = kDeadzones[currentIndex];
         break;
     }
-    case 12:
+    case 13:
         settingsView.swapFaceButtons = !settingsView.swapFaceButtons;
         break;
-    case 13:
-        settingsView.gyroMotionEnabled = !settingsView.gyroMotionEnabled;
-        break;
     case 14:
-        settingsView.autoUpdateCheck = !settingsView.autoUpdateCheck;
+        settingsView.gyroMotionEnabled = !settingsView.gyroMotionEnabled;
         break;
     default:
         break;
