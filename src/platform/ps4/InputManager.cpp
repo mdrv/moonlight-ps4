@@ -824,7 +824,7 @@ int InputManager::connectedControllerCount() const {
     return count;
 }
 
-InputManager::PadBatteryInfo InputManager::controllerBattery(int controllerIndex) const {
+PadBatteryInfo InputManager::controllerBattery(int controllerIndex) const {
     if (!m_impl || controllerIndex < 0 || controllerIndex >= Impl::kSlotCount) {
         return PadBatteryInfo();
     }
