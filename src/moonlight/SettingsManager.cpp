@@ -382,7 +382,7 @@ bool SettingsManager::initialize() {
                  (m_impl->settings.bitrate == StreamBitrate::B60 ? 60 :
                  (m_impl->settings.bitrate == StreamBitrate::BCustom ?
                   m_impl->settings.customBitrateMbps :
-                 (m_impl->settings.bitrate == StreamBitrate::B80 ? 80 : 20)))))),
+                                  (m_impl->settings.bitrate == StreamBitrate::B80 ? 80 : 20))))),
                  m_impl->settings.codec == StreamCodec::H264 ? "h264" :
                  (m_impl->settings.codec == StreamCodec::H265 ? "h265" : "auto"),
                  m_impl->settings.quitAppOnStreamExit ? 1 : 0,
