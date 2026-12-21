@@ -133,21 +133,50 @@ void StreamStatisticsRenderer::render(const StreamStatisticsRenderState& state,
     // --- Semi-transparent dark panel background. ---------------------------
     // The compositor surface is transparent; this fills only the panel region
     // with a dark translucent color so the decoded video shows through.
-    const ps4::Rect panel = bounds();
+    // The battery row is drawn only when a report is available; the panel
+    // grows by one row in that case.
+    const int batteryRows = state.battery.empty() ? 0 : 1;
+    const int rowCount = 9 + batteryRows;
+    const int contentH = static_cast<int>(padding() * 2.0f + rowCount * rowHeight());
+    const ps4::Rect panel{static_cast<int>(panelX()) - 10,
+                          static_cast<int>(panelY()) - 10,
+                          static_cast<int>(panelW()) + 10,
+                          contentH + 10};
     comp.fillRect(panel.x, panel.y, panel.w, panel.h, 0, 0, 0, UiTheme::kDimAlpha);
 
     // --- Statistics rows. ---------------------------------------------------
     // Row order: Resolution, FPS, Bitrate, Codec, Network, Jitter, Frame
-    // Decoding, Frame Presentation, Time per Frame.
-    drawRow(UiStrings::kStatResolution, state.resolution, 0, rowTop(0), comp);
-    drawRow(UiStrings::kStatFps, state.fps, 1, rowTop(1), comp);
-    drawRow(UiStrings::kStatBitrate, state.bitrate, 2, rowTop(2), comp);
-    drawRow(UiStrings::kStatCodec, state.codec, 3, rowTop(3), comp);
-    drawRow(UiStrings::kStatNetwork, state.networkLatency, 4, rowTop(4), comp);
-    drawRow(UiStrings::kStatJitter, state.jitter, 5, rowTop(5), comp);
-    drawRow(UiStrings::kStatFrameDecode, state.frameDecodeTime, 6, rowTop(6), comp);
-    drawRow(UiStrings::kStatFramePresent, state.framePresentTime, 7, rowTop(7), comp);
-    drawRow(UiStrings::kStatFrameTotal, state.frameTotalTime, 8, rowTop(8), comp);
+    // Decoding, Frame Presentation, Time per Frame, and the optional
+    // Controller Battery row (present only when a report is available).
+    int rowIndex = 0;
+    drawRow(UiStrings::kStatResolution, state.resolution, rowIndex,
+            rowTop(rowIndex), comp);
+    ++rowIndex;
+    drawRow(UiStrings::kStatFps, state.fps, rowIndex, rowTop(rowIndex), comp);
+    ++rowIndex;
+    drawRow(UiStrings::kStatBitrate, state.bitrate, rowIndex,
+            rowTop(rowIndex), comp);
+    ++rowIndex;
+    drawRow(UiStrings::kStatCodec, state.codec, rowIndex, rowTop(rowIndex), comp);
+    ++rowIndex;
+    drawRow(UiStrings::kStatNetwork, state.networkLatency, rowIndex,
+            rowTop(rowIndex), comp);
+    ++rowIndex;
+    drawRow(UiStrings::kStatJitter, state.jitter, rowIndex, rowTop(rowIndex), comp);
+    ++rowIndex;
+    drawRow(UiStrings::kStatFrameDecode, state.frameDecodeTime, rowIndex,
+            rowTop(rowIndex), comp);
+    ++rowIndex;
+    drawRow(UiStrings::kStatFramePresent, state.framePresentTime, rowIndex,
+            rowTop(rowIndex), comp);
+    ++rowIndex;
+    drawRow(UiStrings::kStatFrameTotal, state.frameTotalTime, rowIndex,
+            rowTop(rowIndex), comp);
+    ++rowIndex;
+    if (batteryRows > 0) {
+        drawRow(UiStrings::kStatBattery, state.battery, rowIndex,
+                rowTop(rowIndex), comp);
+    }
 }
 
 // ---------------------------------------------------------------------------

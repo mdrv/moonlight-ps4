@@ -1081,6 +1081,17 @@ private:
     /// to the Add Host overlay.
     void updateAddHostIme();
 
+    /// Open the PS4 ImeDialog (numeric numpad OSK) for the custom bitrate
+    /// value in the Settings overlay. Called when the user presses Cross on
+    /// the Bitrate row while the Custom option is selected. Returns true if
+    /// the dialog was opened.
+    bool openSettingsBitrateIme();
+
+    /// Poll the active Settings bitrate ImeDialog lifecycle. Called once per
+    /// frame from update(). When the dialog closes, the returned text is
+    /// routed back to the Settings overlay (validated in UiManager).
+    void updateSettingsBitrateIme();
+
     /// Handle a RequestAddHost intent.
     /// Adds a manual host (numeric IPv4 + bootstrap port) to the HostManager
     /// registry and schedules a serverinfo query through the existing path.

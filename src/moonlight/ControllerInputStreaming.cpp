@@ -186,6 +186,9 @@ struct ControllerInputStreaming::Impl {
         int lastSentFlags = 0;
         bool havePreviousState = false;
         uint32_t framesSinceRefresh = 0;
+        uint8_t lastBatteryState = LI_BATTERY_STATE_FULL;
+        int lastBatteryPercent = 100;
+        bool lastBatteryValid = false;
         bool wasConnected = false;
         bool arrivalSent = false;
         bool firstPacketSent = false;
@@ -923,7 +926,8 @@ struct ControllerInputStreaming::Impl {
                 uint16_t mask = computeActiveGamepadMask();
                 if (!track.arrivalSent) {
                     uint16_t caps = LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE |
-                                    LI_CCAP_RGB_LED | LI_CCAP_TOUCHPAD;
+                                    LI_CCAP_RGB_LED | LI_CCAP_TOUCHPAD |
+                                    LI_CCAP_BATTERY_STATE;
                     if (gyroMotionEnabled) {
                         caps |= (LI_CCAP_GYRO | LI_CCAP_ACCEL);
                     }
@@ -932,9 +936,27 @@ struct ControllerInputStreaming::Impl {
                                                  LI_CTYPE_PS,
                                                  0xFFFFFFFF,
                                                  caps);
-                    LiSendControllerBatteryEvent(static_cast<uint8_t>(i),
-                                                 LI_BATTERY_STATE_FULL,
-                                                 100);
+                    const ps4::PadBatteryInfo battery =
+                        inputManager->controllerBattery(i);
+                    if (battery.valid) {
+                        const uint8_t battState = battery.charging
+                                                      ? LI_BATTERY_STATE_CHARGING
+                                                      : (battery.percent >= 100)
+                                                            ? LI_BATTERY_STATE_FULL
+                                                            : LI_BATTERY_STATE_DISCHARGING;
+                        LiSendControllerBatteryEvent(static_cast<uint8_t>(i),
+                                                     battState,
+                                                     static_cast<uint8_t>(battery.percent));
+                        track.lastBatteryValid = true;
+                        track.lastBatteryState = battState;
+                        track.lastBatteryPercent = battery.percent;
+                    } else {
+                        // No sane report yet: keep the pre-feature full-battery
+                        // report so the host displays a full battery.
+                        LiSendControllerBatteryEvent(static_cast<uint8_t>(i),
+                                                     LI_BATTERY_STATE_FULL, 100);
+                        track.lastBatteryValid = false;
+                    }
                     track.arrivalSent = true;
                 }
                 char buf[96];
@@ -970,6 +992,36 @@ struct ControllerInputStreaming::Impl {
                 if (track.framesSinceRefresh >= 250) {
                     track.framesSinceRefresh = 0;
                     refresh = true;
+                }
+            }
+
+            // Periodic battery report (~1 s cadence, shared with the state
+            // refresh): send on change only to avoid control-stream spam.
+            if (inputManager) {
+                const ps4::PadBatteryInfo battery =
+                    inputManager->controllerBattery(i);
+                if (battery.valid) {
+                    const uint8_t battState = battery.charging
+                                                  ? LI_BATTERY_STATE_CHARGING
+                                                  : (battery.percent >= 100)
+                                                        ? LI_BATTERY_STATE_FULL
+                                                        : LI_BATTERY_STATE_DISCHARGING;
+                    if (!track.lastBatteryValid ||
+                        battState != track.lastBatteryState ||
+                        battery.percent != track.lastBatteryPercent) {
+                        LiSendControllerBatteryEvent(static_cast<uint8_t>(i),
+                                                     battState,
+                                                     static_cast<uint8_t>(battery.percent));
+                        track.lastBatteryValid = true;
+                        track.lastBatteryState = battState;
+                        track.lastBatteryPercent = battery.percent;
+                    }
+                } else if (track.lastBatteryValid) {
+                    // Reports disappeared (e.g. pad reconnected): revert to
+                    // the pre-feature full-battery report.
+                    LiSendControllerBatteryEvent(static_cast<uint8_t>(i),
+                                                 LI_BATTERY_STATE_FULL, 100);
+                    track.lastBatteryValid = false;
                 }
             }
 

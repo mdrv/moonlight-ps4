@@ -171,9 +171,9 @@ constexpr const char* kPlanned = "Planned";
 /// App name (Settings footer). Used by the Settings panel footer.
 constexpr const char* kAppName = "Moonlight MP for PlayStation 4";
 /// Version label (Settings footer). Used by the Settings panel footer.
-constexpr const char* kVersionLabel = "github.com/natkokrasevac";
+constexpr const char* kVersionLabel = "github.com/mdrv/moonlight-ps4";
 /// Version number (Settings footer). Used by the Settings panel footer.
-constexpr const char* kVersionNumber = "3.42";
+constexpr const char* kVersionNumber = "3.43";
 
 // --- Stream statistics row labels ------------------------------------------
 /// Resolution (statistics row label). Used by the StreamStatistics overlay.
@@ -196,6 +196,7 @@ constexpr const char* kStatFrameDecode = "Frame Decoding";
 constexpr const char* kStatFramePresent = "Frame Presentation";
 /// Time per Frame (statistics row label). Used by the StreamStatistics overlay.
 constexpr const char* kStatFrameTotal = "Time per Frame";
+constexpr const char* kStatBattery = "Controller Battery";
 
 // --- Auto-update strings ---------------------------------------------------
 constexpr const char* kUpdateAvailableTitle = "Update Available";

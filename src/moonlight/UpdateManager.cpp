@@ -38,7 +38,7 @@ namespace ml {
 namespace {
 
 constexpr const char* kLatestReleaseUrl =
-    "https://api.github.com/repos/natkokrasevac/moonlight-mp-ps4/releases/latest";
+    "https://api.github.com/repos/mdrv/moonlight-ps4/releases/latest";
 
 constexpr const char* kPkgDirGoldHen = "/data/pkg";
 constexpr const char* kPkgDirFallback = "/data/moonlight-mp";

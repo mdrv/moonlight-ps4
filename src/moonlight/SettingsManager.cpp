@@ -177,22 +177,44 @@ bool SettingsManager::initialize() {
 
         // --- bitrate --------------------------------------------------------
         // Optional key. Missing key → default (20 Mbps). Known values: 5, 10,
-        // 20, 40, 80 (the standard Moonlight client presets). Unknown/corrupt
-        // value → default (20 Mbps). Never fails settings loading. A value
-        // from the previous preset set (14/50/135/240) is treated as unknown
-        // and falls back to the default; the file is rewritten on next save.
+        // 20, 40, 60, 80 (the standard Moonlight client presets) and
+        // "custom" (user-entered value stored in the custom_bitrate key).
+        // Unknown/corrupt value → default (20 Mbps). Never fails settings
+        // loading. A value from the previous preset set (14/50/135/240) is
+        // treated as unknown and falls back to the default; the file is
+        // rewritten on next save.
         if (strncmp(key, "bitrate", keyLen) == 0 && keyLen == 7) {
+            if (strncmp(value, "custom", 6) == 0) {
+                m_impl->settings.bitrate = StreamBitrate::BCustom;
+            } else {
+                long v = strtol(value, nullptr, 10);
+                if (v == 5) {
+                    m_impl->settings.bitrate = StreamBitrate::B5;
+                } else if (v == 10) {
+                    m_impl->settings.bitrate = StreamBitrate::B10;
+                } else if (v == 20) {
+                    m_impl->settings.bitrate = StreamBitrate::B20;
+                } else if (v == 40) {
+                    m_impl->settings.bitrate = StreamBitrate::B40;
+                } else if (v == 60) {
+                    m_impl->settings.bitrate = StreamBitrate::B60;
+                } else if (v == 80) {
+                    m_impl->settings.bitrate = StreamBitrate::B80;
+                }
+            }
+            // Invalid value → keep default (20 Mbps).
+            continue;
+        }
+
+        // --- custom_bitrate -------------------------------------------------
+        // Optional key. Only meaningful when bitrate=custom. Clamped to
+        // 1..200 on load (the UI validates 1..150 on entry). Missing key →
+        // default (20). Unknown/corrupt value → default (20). Never fails
+        // settings loading.
+        if (strncmp(key, "custom_bitrate", keyLen) == 0 && keyLen == 14) {
             long v = strtol(value, nullptr, 10);
-            if (v == 5) {
-                m_impl->settings.bitrate = StreamBitrate::B5;
-            } else if (v == 10) {
-                m_impl->settings.bitrate = StreamBitrate::B10;
-            } else if (v == 20) {
-                m_impl->settings.bitrate = StreamBitrate::B20;
-            } else if (v == 40) {
-                m_impl->settings.bitrate = StreamBitrate::B40;
-            } else if (v == 80) {
-                m_impl->settings.bitrate = StreamBitrate::B80;
+            if (v >= 1 && v <= 200) {
+                m_impl->settings.customBitrateMbps = static_cast<int>(v);
             }
             // Invalid value → keep default (20 Mbps).
             continue;
@@ -327,6 +349,20 @@ bool SettingsManager::initialize() {
             continue;
         }
 
+        // --- auto_update_check ---------------------------------------------
+        // Optional key. Missing key → default (ON). Known values: 0 or 1.
+        // Unknown/corrupt value → default (ON). Never fails settings loading.
+        if (strncmp(key, "auto_update_check", keyLen) == 0 && keyLen == 17) {
+            long v = strtol(value, nullptr, 10);
+            if (v == 0) {
+                m_impl->settings.autoUpdateCheck = false;
+            } else if (v == 1) {
+                m_impl->settings.autoUpdateCheck = true;
+            }
+            // Invalid value → keep default (ON).
+            continue;
+        }
+
         // Unknown key — ignored.
     }
 
@@ -336,14 +372,17 @@ bool SettingsManager::initialize() {
     {
         char buf[256];
         snprintf(buf, sizeof(buf),
-                 "[settings] loaded: %s %s bitrate=%d codec=%s quitOnExit=%d presentation=%s streamStats=%d muteHost=%d optimize=%d showQuitDialog=%d",
+                 "[settings] loaded: %s %s bitrate=%d codec=%s quitOnExit=%d presentation=%s streamStats=%d muteHost=%d optimize=%d showQuitDialog=%d autoUpdate=%d",
                  m_impl->settings.resolution == StreamResolution::R4K ? "4K" :
                  (m_impl->settings.resolution == StreamResolution::R1080p ? "1080p" : "720p"),
                  m_impl->settings.frameRate == StreamFrameRate::Fps60 ? "60fps" : "30fps",
                  m_impl->settings.bitrate == StreamBitrate::B5 ? 5 :
                  (m_impl->settings.bitrate == StreamBitrate::B10 ? 10 :
                  (m_impl->settings.bitrate == StreamBitrate::B40 ? 40 :
-                 (m_impl->settings.bitrate == StreamBitrate::B80 ? 80 : 20))),
+                 (m_impl->settings.bitrate == StreamBitrate::B60 ? 60 :
+                 (m_impl->settings.bitrate == StreamBitrate::BCustom ?
+                  m_impl->settings.customBitrateMbps :
+                 (m_impl->settings.bitrate == StreamBitrate::B80 ? 80 : 20)))))),
                  m_impl->settings.codec == StreamCodec::H264 ? "h264" :
                  (m_impl->settings.codec == StreamCodec::H265 ? "h265" : "auto"),
                  m_impl->settings.quitAppOnStreamExit ? 1 : 0,
@@ -351,7 +390,8 @@ bool SettingsManager::initialize() {
                  m_impl->settings.streamStatisticsEnabled ? 1 : 0,
                  m_impl->settings.muteHostSpeakers ? 1 : 0,
                  m_impl->settings.optimizeGameSettings ? 1 : 0,
-                 m_impl->settings.showQuitAppDialog ? 1 : 0);
+                 m_impl->settings.showQuitAppDialog ? 1 : 0,
+                 m_impl->settings.autoUpdateCheck ? 1 : 0);
         smDiagPrint(buf);
     }
 
@@ -401,10 +441,16 @@ bool SettingsManager::save() {
         (m_impl->settings.resolution == StreamResolution::R4K) ? 2160 :
         (m_impl->settings.resolution == StreamResolution::R1080p) ? 1080 : 720;
     const int framerate  = (m_impl->settings.frameRate == StreamFrameRate::Fps60) ? 60 : 30;
+    // Bitrate is written as an explicit preset number, or "custom" when the
+    // user-entered value is active (the value itself goes to custom_bitrate).
     const int bitrate    = (m_impl->settings.bitrate == StreamBitrate::B5) ? 5 :
                            (m_impl->settings.bitrate == StreamBitrate::B10) ? 10 :
                            (m_impl->settings.bitrate == StreamBitrate::B40) ? 40 :
-                           (m_impl->settings.bitrate == StreamBitrate::B80) ? 80 : 20;
+                           (m_impl->settings.bitrate == StreamBitrate::B60) ? 60 :
+                           (m_impl->settings.bitrate == StreamBitrate::B80) ? 80 : 0;
+    const bool bitrateCustom =
+        (m_impl->settings.bitrate == StreamBitrate::BCustom);
+    const int customBitrate = m_impl->settings.customBitrateMbps;
     const int quitOnExit = m_impl->settings.quitAppOnStreamExit ? 1 : 0;
     const char* presentation =
         (m_impl->settings.presentationStyle == PresentationStyle::Grid)
@@ -418,7 +464,12 @@ bool SettingsManager::save() {
 
     fprintf(f, "resolution=%d\n", resolution);
     fprintf(f, "framerate=%d\n", framerate);
-    fprintf(f, "bitrate=%d\n", bitrate);
+    if (bitrateCustom) {
+        fprintf(f, "bitrate=custom\n");
+    } else {
+        fprintf(f, "bitrate=%d\n", bitrate);
+    }
+    fprintf(f, "custom_bitrate=%d\n", customBitrate);
     fprintf(f, "codec=%d\n", codec);
     fprintf(f, "quit_app_on_stream_exit=%d\n", quitOnExit);
     fprintf(f, "presentation_style=%s\n", presentation);
@@ -429,6 +480,8 @@ bool SettingsManager::save() {
     fprintf(f, "stick_deadzone=%d\n", m_impl->settings.stickDeadzonePercent);
     fprintf(f, "swap_face_buttons=%d\n", m_impl->settings.swapFaceButtons ? 1 : 0);
     fprintf(f, "gyro_motion=%d\n", m_impl->settings.gyroMotionEnabled ? 1 : 0);
+    fprintf(f, "auto_update_check=%d\n",
+            m_impl->settings.autoUpdateCheck ? 1 : 0);
 
     if (fflush(f) != 0) {
         fclose(f);

@@ -54,8 +54,9 @@ enum class StreamFrameRate : uint8_t {
 
 /// Stream video bitrate (Mbps).
 ///
-/// The presets follow the standard Moonlight client values (5/10/20/40/80
-/// Mbps) so this client behaves like the rest of the Moonlight ecosystem.
+/// The presets follow the standard Moonlight client values (5/10/20/40/60/80
+/// Mbps) plus a user-entered custom value, so this client behaves like the
+/// rest of the Moonlight ecosystem.
 ///
 /// NOTE: these values deliberately do NOT sit on the H.264/HEVC Annex A level
 /// MaxBR boundaries (which would be 14/20/50/135/240 for AVC High profile).
@@ -69,7 +70,9 @@ enum class StreamBitrate : uint8_t {
     B10,   ///< 10 Mbps.
     B20,   ///< 20 Mbps.
     B40,   ///< 40 Mbps.
-    B80    ///< 80 Mbps.
+    B60,   ///< 60 Mbps.
+    B80,   ///< 80 Mbps.
+    BCustom ///< User-entered bitrate (see Settings::customBitrateMbps).
 };
 
 /// Stream video codec preference.
@@ -105,6 +108,10 @@ struct Settings {
     StreamBitrate    bitrate    = StreamBitrate::B20;
     /// Stream video codec preference. Default Auto.
     StreamCodec      codec      = StreamCodec::Auto;
+    /// User-entered custom bitrate in Mbps, used when bitrate == BCustom.
+    /// Validated to 1..150 on entry (the standard Moonlight client range);
+    /// clamped to 1..200 on load. Default 20.
+    int              customBitrateMbps = 20;
     bool             quitAppOnStreamExit = false;
     PresentationStyle presentationStyle = PresentationStyle::PlayStation;
     /// When enabled, a non-interactive statistics overlay is shown during an
@@ -126,6 +133,10 @@ struct Settings {
     bool             swapFaceButtons = false;
     /// Enable gyro and accelerometer motion reports to the host. Default true.
     bool             gyroMotionEnabled = true;
+    /// When true, the app checks GitHub for a newer release at startup and
+    /// prompts to download/install it. The manual "Check for Updates" row
+    /// in the Settings overlay works regardless of this setting. Default ON.
+    bool             autoUpdateCheck = true;
 };
 
 // ---------------------------------------------------------------------------

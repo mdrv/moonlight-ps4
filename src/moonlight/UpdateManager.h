@@ -17,7 +17,7 @@
 //
 // OpenOrbis Moonlight client — Auto-Update Subsystem
 //
-// Checks for new releases on GitHub (natkokrasevac/moonlight-mp-ps4), streams
+// Checks for new releases on GitHub (mdrv/moonlight-ps4), streams
 // PKG assets directly to /data/pkg/, and initiates installation on PS4.
 //
 // Threading: Performs HTTP requests on background worker threads using POSIX
@@ -61,10 +61,10 @@ enum class UpdateStatus : uint8_t {
 struct UpdateInfo {
     std::string tagName;         ///< e.g. "v3.11"
     std::string releaseName;     ///< e.g. "Moonlight MP for PS4 v3.11"
-    std::string pkgName;         ///< e.g. "moonlight-mp-ps4_3.11.pkg"
+    std::string pkgName;         ///< e.g. "moonlight-ps4_3.43.pkg"
     std::string downloadUrl;     ///< GitHub asset download URL
     uint64_t    pkgSize = 0;     ///< File size in bytes
-    std::string localPkgPath;    ///< Target path on PS4, e.g. "/data/pkg/moonlight-mp-ps4_3.11.pkg"
+    std::string localPkgPath;    ///< Target path on PS4, e.g. "/data/pkg/moonlight-ps4_3.43.pkg"
 };
 
 // ---------------------------------------------------------------------------

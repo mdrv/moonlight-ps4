@@ -114,6 +114,24 @@ struct ControllerState {
 };
 
 // ---------------------------------------------------------------------------
+// PadBatteryInfo — project-owned controller battery snapshot
+// ---------------------------------------------------------------------------
+
+/// Battery snapshot for one controller slot.
+///
+/// The PS4 pad service does not declare a battery field in the OpenOrbis
+/// SDK headers; the implementation probes the candidate region of the pad
+/// information structure on a throttled cadence and validates it strictly.
+/// When no sane report is found (different firmware revisions), `valid`
+/// stays false: the statistics overlay hides the row and the host keeps
+/// seeing the pre-feature "full battery" report — no regression.
+struct PadBatteryInfo {
+    bool valid = false;     ///< True when a sane battery report was obtained.
+    int  percent = 0;       ///< Battery level 0..100 when valid.
+    bool charging = false;  ///< True while the pad reports charging.
+};
+
+// ---------------------------------------------------------------------------
 // KeyboardEvent — project-owned keyboard event
 // ---------------------------------------------------------------------------
 
@@ -203,6 +221,11 @@ public:
 
     /// Returns the number of currently connected controllers.
     int connectedControllerCount() const;
+
+    /// Returns the battery snapshot for a controller slot (0..kMaxControllers-1).
+    /// Refreshed internally on a ~1 s cadence; safe to call from any thread.
+    /// See PadBatteryInfo for the validity/degradation contract.
+    PadBatteryInfo controllerBattery(int controllerIndex = 0) const;
 
     // --- Vibration (Rumble) and Light Bar -----------------------------------
 

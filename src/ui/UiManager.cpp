@@ -290,6 +290,9 @@ struct UiManager::Impl {
     bool settingsOverlayOpen = false;   ///< Whether the Settings overlay is open.
     int  settingsSelectedRow = 0;       ///< Selected settings row (0..8).
     SettingsViewState settingsView;     ///< Editable working copy.
+    /// Whether a bitrate ImeDialog (numpad) entry is in progress for the
+    /// Settings overlay. Mirrors addHostImeActive for the Settings context.
+    bool settingsImeActive = false;
     /// Whether 4K output is available (current VideoOut resolution >1080p AND
     /// PS4 Pro build active). When false, the Resolution option cycles only
     /// 720p/1080p. Pushed from MoonlightApp via set4KAvailable().
@@ -1089,6 +1092,12 @@ bool UiManager::buildStreamStatisticsRenderState(StreamStatisticsRenderState& ou
     if (s.frameTotalMs > 0.0f) {
         snprintf(buf, sizeof(buf), "%.1f ms", s.frameTotalMs);
         state.frameTotalTime = buf;
+    if (s.batteryValid) {
+        snprintf(buf, sizeof(buf),
+                 s.batteryCharging ? "Charging (%d%%)" : "%d%%",
+                 s.batteryPercent);
+        state.battery = buf;
+    }
     }
 
     out = std::move(state);
@@ -1303,12 +1312,17 @@ bool UiManager::buildSettingsRenderState(SettingsRenderState& out) const {
     };
 
     // Bitrate value string from the bitrate index (0=5, 1=10, 2=20, 3=40,
-    // 4=80).
-    const char* bitrateValue =
-        (m_impl->settingsView.bitrateIndex == 0) ? "5 Mbps" :
-        (m_impl->settingsView.bitrateIndex == 1) ? "10 Mbps" :
-        (m_impl->settingsView.bitrateIndex == 3) ? "40 Mbps" :
-        (m_impl->settingsView.bitrateIndex == 4) ? "80 Mbps" : "20 Mbps";
+    // 4=60, 5=80, 6=Custom with the user-entered Mbps value).
+    char bitrateValueBuf[32];
+    if (ui::isCustomBitrateIndex(m_impl->settingsView.bitrateIndex)) {
+        snprintf(bitrateValueBuf, sizeof(bitrateValueBuf), "Custom (%d Mbps)",
+                 m_impl->settingsView.customBitrateMbps);
+    } else {
+        snprintf(bitrateValueBuf, sizeof(bitrateValueBuf), "%d Mbps",
+                 ui::bitrateMbpsForIndex(m_impl->settingsView.bitrateIndex,
+                                         m_impl->settingsView.customBitrateMbps));
+    }
+    const char* bitrateValue = bitrateValueBuf;
 
     // Codec value string from the codec index (0=Auto, 1=AVC, 2=HEVC).
     const char* codecValue =
@@ -1332,8 +1346,13 @@ bool UiManager::buildSettingsRenderState(SettingsRenderState& out) const {
         m_impl->settingsView.resolutionIndex,
         m_impl->settingsView.frameRateIndex,
         m_impl->hevcAvailable);
+    const int currentBitrateMbps = ui::bitrateMbpsForIndex(
+        m_impl->settingsView.bitrateIndex,
+        m_impl->settingsView.customBitrateMbps);
+    const int recommendedBitrateMbps =
+        ui::bitrateMbpsForIndex(recommendedBitrateIndex, 0);
     const bool bitrateOverRecommended =
-        m_impl->settingsView.bitrateIndex > recommendedBitrateIndex;
+        currentBitrateMbps > recommendedBitrateMbps;
     addRow("Bitrate", bitrateValue, true, 2, bitrateOverRecommended);
     addRow("Codec", codecValue, true, 3);
     addRow("Quit App on Exit",
@@ -1367,6 +1386,9 @@ bool UiManager::buildSettingsRenderState(SettingsRenderState& out) const {
     addRow("Gyro Motion",
            m_impl->settingsView.gyroMotionEnabled ? "On" : "Off",
            true, 13);
+    addRow("Auto Update Check",
+           m_impl->settingsView.autoUpdateCheck ? "On" : "Off",
+           true, 14);
 
     out = std::move(state);
     return true;
@@ -1597,6 +1619,69 @@ void UiManager::setAddHostImeResult(bool accepted, const std::string& text) {
 
     // Clear any stale validation error so the user can re-submit.
     m_impl->addHostValidationError.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Settings overlay bitrate ImeDialog (numpad) state
+// ---------------------------------------------------------------------------
+
+bool UiManager::isSettingsImeActive() const {
+    return m_impl && m_impl->settingsOverlayOpen && m_impl->settingsImeActive;
+}
+
+bool UiManager::requestSettingsBitrateIme() {
+    if (!m_impl || !m_impl->settingsOverlayOpen || m_impl->settingsImeActive) {
+        return false;
+    }
+    // Only the Bitrate row with the Custom option selected opens the dialog.
+    if (m_impl->settingsSelectedRow != 2 ||
+        !ui::isCustomBitrateIndex(m_impl->settingsView.bitrateIndex)) {
+        return false;
+    }
+    m_impl->settingsImeActive = true;
+    return true;
+}
+
+bool UiManager::getSettingsImeRequest(std::string& initialText) const {
+    if (!m_impl || !m_impl->settingsOverlayOpen || !m_impl->settingsImeActive) {
+        return false;
+    }
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d", m_impl->settingsView.customBitrateMbps);
+    initialText = buf;
+    return true;
+}
+
+void UiManager::setSettingsImeResult(bool accepted, const std::string& text) {
+    if (!m_impl || !m_impl->settingsOverlayOpen || !m_impl->settingsImeActive) {
+        return;
+    }
+    m_impl->settingsImeActive = false;
+
+    // On cancel, leave the previous custom value unchanged.
+    if (!accepted) {
+        return;
+    }
+
+    // Validate: non-empty, all digits, 1..150 (the standard Moonlight client
+    // range; also inside StreamSessionManager's 1..200000 kbps acceptance).
+    // An invalid entry keeps the previous value.
+    bool allDigits = !text.empty();
+    for (char c : text) {
+        if (c < '0' || c > '9') {
+            allDigits = false;
+            break;
+        }
+    }
+    if (!allDigits) {
+        return;
+    }
+    const long v = std::strtol(text.c_str(), nullptr, 10);
+    if (v < 1 || v > 150) {
+        return;
+    }
+    m_impl->settingsView.customBitrateMbps = static_cast<int>(v);
+    m_impl->settingsView.bitrateIndex = ui::kBitrateCustom;
 }
 
 void UiManager::openAddHostStatus(const std::string& ipv4, uint16_t port) {
@@ -1986,6 +2071,12 @@ void UiManager::processInput(const UiInput& input) {
 
     // --- Settings overlay: exclusive focus ----------------------------------
     if (m_impl->settingsOverlayOpen) {
+        // While the bitrate ImeDialog (numpad) is active, the system dialog
+        // owns all input: swallow everything (including Back) so no overlay
+        // state changes underneath it.
+        if (m_impl->settingsImeActive) {
+            return;
+        }
         if (input.optionsPressed || input.backPressed) {
             UiIntent intent(UiIntentType::CloseSettings);
             intent.settings = m_impl->settingsView;
@@ -1999,7 +2090,7 @@ void UiManager::processInput(const UiInput& input) {
         if (input.upPressed && m_impl->settingsSelectedRow > 0) {
             m_impl->settingsSelectedRow--;
         }
-        if (input.downPressed && m_impl->settingsSelectedRow < 13) {
+    if (input.downPressed && m_impl->settingsSelectedRow < 14) {
             m_impl->settingsSelectedRow++;
         }
         if (m_impl->settingsSelectedRow != prevRow) {
@@ -2022,6 +2113,16 @@ void UiManager::processInput(const UiInput& input) {
                 intent.settings = m_impl->settingsView;
                 m_impl->pendingIntent = intent;
                 m_impl->settingsOverlayOpen = false;
+                m_impl->pendingSoundIntent = UiSoundIntent::Accept;
+                return;
+            }
+            // Cross on the Bitrate row while Custom is selected opens the
+            // numpad (ImeDialog) to edit the user-entered Mbps value. The
+            // request is routed through MoonlightApp (the platform ImeDialog
+            // owner) via the settings IME request/result API.
+            if (m_impl->settingsSelectedRow == 2 &&
+                ui::isCustomBitrateIndex(m_impl->settingsView.bitrateIndex) &&
+                requestSettingsBitrateIme()) {
                 m_impl->pendingSoundIntent = UiSoundIntent::Accept;
                 return;
             }
@@ -2400,8 +2501,13 @@ bool UiManager::Impl::isStreamScreen() const {
 /// client value for the chosen specs (see StreamBitrateLut.h); the decoder
 /// level is selected independently as the max of the resolution floor and the
 /// bitrate requirement, so the configured level always covers the stream. The
-/// user may still change the bitrate manually afterwards.
+/// user may still change the bitrate manually afterwards. An explicit
+/// Custom selection is preserved across spec changes (the user picked a
+/// specific value); the over-recommended warning still guides back.
 void UiManager::Impl::applyAutoBitrate() {
+    if (ui::isCustomBitrateIndex(settingsView.bitrateIndex)) {
+        return;
+    }
     settingsView.bitrateIndex = ui::autoBitrateIndexFor(
         settingsView.codecIndex,
         settingsView.resolutionIndex,
@@ -2463,10 +2569,12 @@ void UiManager::Impl::cycleSettingsRow(int rowIndex, int direction) {
         applyAutoBitrate();
         break;
     case 2:
-        // Cycle bitrate: 5 -> 10 -> 20 -> 40 -> 80 -> 5 (forward), and the
-        // reverse for backward. Manual override: the user may pick any preset.
+        // Cycle bitrate: 5 -> 10 -> 20 -> 40 -> 60 -> 80 -> Custom -> 5
+        // (forward), and the reverse for backward. Manual override: the user
+        // may pick any preset; selecting Custom and pressing Cross opens the
+        // numpad to edit the Mbps value (see processInput).
         settingsView.bitrateIndex =
-            (settingsView.bitrateIndex + step + 5) % 5;
+            (settingsView.bitrateIndex + step + 7) % 7;
         break;
     case 3:
         // Cycle codec: Auto -> AVC -> (HEVC if available) -> Auto (forward),
@@ -2529,6 +2637,9 @@ void UiManager::Impl::cycleSettingsRow(int rowIndex, int direction) {
         break;
     case 13:
         settingsView.gyroMotionEnabled = !settingsView.gyroMotionEnabled;
+        break;
+    case 14:
+        settingsView.autoUpdateCheck = !settingsView.autoUpdateCheck;
         break;
     default:
         break;

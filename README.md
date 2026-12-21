@@ -2,7 +2,7 @@
 
 **Moonlight MP** is an enhanced, open-source Moonlight Game Streaming client for jailbroken PlayStation 4 and PS4 Pro consoles. Built for local co-op and remote streaming, it brings **4-player multiplayer support**, **dual-motor rumble**, **dynamic light bar feedback**, **active controller indicators**, **DDNS/hostname manual pairing**, and **isolated side-by-side storage**.
 
-> Developed and maintained by **[natko](https://github.com/natkokrasevac/moonlight-mp-ps4)**. Based on the original **Moonlight DX for PlayStation 4** by [Four Letter Workshop](https://fourletterworkshop.com/projects/moonlight_dx_for_playstation_4).
+> Developed and maintained by **[mdrv](https://github.com/mdrv/moonlight-ps4)** — fork of **[natko's Moonlight MP](https://github.com/natkokrasevac/moonlight-mp-ps4)**. Based on the original **Moonlight DX for PlayStation 4** by [Four Letter Workshop](https://fourletterworkshop.com/projects/moonlight_dx_for_playstation_4).
 
 ---
 
@@ -65,7 +65,7 @@
 
 ## Installation
 
-1. Download the latest `moonlight-mp-ps4_*.pkg` from [Releases](https://github.com/natkokrasevac/moonlight-mp-ps4/releases).
+1. Download the latest `moonlight-ps4_*.pkg` from [Releases](https://github.com/mdrv/moonlight-ps4/releases).
 2. Copy the `.pkg` file to the root of a USB flash drive formatted as **FAT32** or **exFAT**.
 3. Plug the drive into your PS4 and install via the **GoldHEN Package Installer**.
    *(Alternatively, upload via FTP to `/data/pkg/` on your console).*
@@ -100,8 +100,8 @@ Prerequisites:
 - Clang 18+, LLD, CMake >= 3.18
 
 ```bash
-git clone --recursive https://github.com/natkokrasevac/moonlight-mp-ps4.git
-cd moonlight-mp-ps4
+git clone --recursive https://github.com/mdrv/moonlight-ps4.git
+cd moonlight-ps4
 make
 ```
 
@@ -146,7 +146,8 @@ make
 
 ## Credits & License
 
-- Developed and maintained by **[natko](https://github.com/natkokrasevac/moonlight-mp-ps4)**.
+- Developed and maintained by **[mdrv](https://github.com/mdrv/moonlight-ps4)**.
+- Forked from **Moonlight MP** by **[natko](https://github.com/natkokrasevac/moonlight-mp-ps4)**.
 - Based on the original Moonlight DX for PS4 by **[Four Letter Workshop](https://fourletterworkshop.com/projects/moonlight_dx_for_playstation_4)**.
 - Powered by [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c).
 - Open source under the [GNU General Public License v3.0](LICENSE).

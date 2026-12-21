@@ -155,9 +155,13 @@ struct UiInput {
 struct SettingsViewState {
     int  resolutionIndex = 1;   ///< 0 = 720p, 1 = 1080p, 2 = 4K.
     int  frameRateIndex = 1;    ///< 0 = 30 FPS, 1 = 60 FPS.
-    int  bitrateIndex = 2;      ///< 0 = 5, 1 = 10, 2 = 20, 3 = 40, 4 = 80 Mbps.
-    /// Codec index: 0 = Auto, 1 = AVC/H.264, 2 = HEVC/H.265.
+    /// Bitrate index: 0 = 5, 1 = 10, 2 = 20, 3 = 40, 4 = 60, 5 = 80 Mbps,
+    /// 6 = Custom (see StreamBitrateLut.h).
+    int  bitrateIndex = 2;
     int  codecIndex = 0;
+    /// User-entered custom bitrate in Mbps (used when bitrateIndex == 6).
+    /// Validated to 1..150 on entry; default 20.
+    int  customBitrateMbps = 20;
     bool quitAppOnStreamExit = false;
     /// Presentation style index: 0 = PlayStation, 1 = Grid.
     int  presentationStyleIndex = 0;
@@ -176,6 +180,8 @@ struct SettingsViewState {
     bool swapFaceButtons = false;
     /// Gyro motion reporting toggle (Off/On).
     bool gyroMotionEnabled = true;
+    /// Check for updates automatically at startup (manual check unaffected).
+    bool autoUpdateCheck = true;
 };
 
 // ---------------------------------------------------------------------------
@@ -448,6 +454,9 @@ struct StreamStatisticsSnapshot {
     float frameDecodeMs = 0.0f;    ///< Decode time of the most-recent presented frame (ms).
     float framePresentMs = 0.0f;   ///< NV12 conversion + overlay blend time (ms).
     float frameTotalMs = 0.0f;     ///< Total frame time = decode + presentation (ms).
+    bool batteryValid = false;     ///< True when a pad battery report is available.
+    int  batteryPercent = 0;       ///< Battery level 0..100 when batteryValid.
+    bool batteryCharging = false;  ///< True while the pad reports charging.
 };
 
 // ---------------------------------------------------------------------------
@@ -642,6 +651,25 @@ public:
     /// Provide the text returned by the PS4 ImeDialog back to the Add Host
     /// overlay.
     void setAddHostImeResult(bool accepted, const std::string& text);
+
+    /// Returns true while the Settings overlay is open and a bitrate
+    /// ImeDialog (numpad) entry is in progress.
+    bool isSettingsImeActive() const;
+
+    /// Request that the platform open the PS4 ImeDialog for the custom
+    /// bitrate value. Returns false (without side effects) unless the
+    /// Settings overlay is open, the Bitrate row holds the Custom option,
+    /// and no entry is already in progress.
+    bool requestSettingsBitrateIme();
+
+    /// Query the details of the pending Settings bitrate ImeDialog request.
+    /// Returns false when no request is pending.
+    bool getSettingsImeRequest(std::string& initialText) const;
+
+    /// Provide the text returned by the PS4 ImeDialog back to the Settings
+    /// overlay. On accept, parses and validates the value (1..150 Mbps); an
+    /// invalid value leaves the previous custom value unchanged.
+    void setSettingsImeResult(bool accepted, const std::string& text);
 
     /// Open the Add Host status modal with the given IP/port and a "Checking"
     /// state.

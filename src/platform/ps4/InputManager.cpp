@@ -237,6 +237,7 @@ struct InputManager::Impl {
         uint16_t gyroRateHz = 0;
         uint64_t lastAccelUs = 0;
         uint64_t lastGyroUs = 0;
+        PadBatteryInfo battery;
     };
 
     static constexpr int kSlotCount = InputManager::kMaxControllers;
@@ -245,6 +246,38 @@ struct InputManager::Impl {
     uint32_t pollCounter = 0;
     bool    initialized = false;
     int     stickDeadzonePercent = 0;
+
+    // --- Battery probe ------------------------------------------------------
+    /// Probe one slot's battery report. scePadGetControllerInformation is the
+    /// only pad information query linked by the project; its undocumented
+    /// tail bytes are the only candidate region for battery data. The probe
+    /// validates strictly (level 0..100, charge state 0..3) and rejects the
+    /// all-zero tail (firmware that does not fill it), degrading to an
+    /// invalid report rather than displaying nonsense.
+    void probePadBattery(PadSlot& slot) {
+        if (slot.padHandle < 0) {
+            slot.battery = PadBatteryInfo();
+            return;
+        }
+        OrbisPadInformation info;
+        memset(&info, 0, sizeof(info));
+        const int32_t rc = scePadGetControllerInformation(slot.padHandle, &info);
+        if (rc != 0) {
+            slot.battery = PadBatteryInfo();
+            return;
+        }
+        const uint8_t levelCandidate = info.unknown[0];
+        const uint8_t stateCandidate = info.unknown[1];
+        const bool zeroTail = (levelCandidate == 0 && stateCandidate == 0);
+        if (levelCandidate <= 100 && stateCandidate <= 3 &&
+            !(zeroTail && !slot.connected)) {
+            slot.battery.valid = true;
+            slot.battery.percent = levelCandidate;
+            slot.battery.charging = (stateCandidate == 1);
+        } else {
+            slot.battery = PadBatteryInfo();
+        }
+    }
 
     // --- Button state (combined across connected pads for UI navigation) ---
     uint32_t currentButtons = 0; ///< Current frame button bitmask.
@@ -629,6 +662,17 @@ void InputManager::poll() {
         m_impl->updatePadHandles();
     }
 
+    // Periodically (every 60 frames, ~1 s, offset from the handle scan)
+    // refresh pad battery reports for connected controllers.
+    if ((m_impl->pollCounter % 60) == 1) {
+        std::lock_guard<std::mutex> lock(m_impl->padMutex);
+        for (int i = 0; i < Impl::kSlotCount; ++i) {
+            if (m_impl->slots[i].connected) {
+                m_impl->probePadBattery(m_impl->slots[i]);
+            }
+        }
+    }
+
     uint32_t combinedButtons = 0;
 
     {
@@ -778,6 +822,14 @@ int InputManager::connectedControllerCount() const {
         }
     }
     return count;
+}
+
+InputManager::PadBatteryInfo InputManager::controllerBattery(int controllerIndex) const {
+    if (!m_impl || controllerIndex < 0 || controllerIndex >= Impl::kSlotCount) {
+        return PadBatteryInfo();
+    }
+    std::lock_guard<std::mutex> lock(m_impl->padMutex);
+    return m_impl->slots[controllerIndex].battery;
 }
 
 // ---------------------------------------------------------------------------

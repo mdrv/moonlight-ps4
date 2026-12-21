@@ -19,7 +19,8 @@
 //
 // Maps a (codec, resolution, frame rate) selection to the bitrate preset that
 // is auto-selected when the user changes those settings. The presets are the
-// standard Moonlight client values (5/10/20/40/80 Mbps).
+// standard Moonlight client values (5/10/20/40/60/80 Mbps) plus a
+// user-entered custom value (see kBitrateCustom).
 //
 // The decoder level is selected independently as the MAXIMUM of a
 // resolution-derived floor and a bitrate-derived requirement (see
@@ -51,7 +52,7 @@
 // A previous revision of this client used those boundary values as the bitrate
 // presets (14/20/50/135/240 Mbps) so each preset sat exactly on a level
 // boundary. We now DEVIATE from that scheme to match the standard Moonlight
-// client conventions (5/10/20/40/80 Mbps). This is safe because the decoder
+// client conventions (5/10/20/40/60/80 Mbps plus a custom value). This is
 // level is the max of the resolution floor and the bitrate requirement: the
 // resolution floor alone already covers every preset in the new set at its
 // resolution, so the configured level always covers the stream even though the
@@ -61,7 +62,9 @@
 // Applied policy (this LUT):
 //
 //   * The bitrate presets are the standard Moonlight client values
-//     (5/10/20/40/80 Mbps), indexed 0..4.
+//     (5/10/20/40/60/80 Mbps), indexed 0..5, with the user-entered custom
+//     value at index 6 (kBitrateCustom). The auto-selection below never
+//     returns the custom index; it is only reachable by manual cycling.
 //   * HEVC has no 720p preset. 720p is therefore not a valid resolution when
 //     the codec resolves to HEVC; the resolution is clamped to 1080p and the
 //     resolution cycle skips 720p (see resolution720AllowedForCodec()).
@@ -77,7 +80,7 @@
 //    1080p30       | 1 (10)           | 1 (10)
 //    1080p60       | 2 (20)           | 2 (20)
 //    4K30          | 3 (40)           | 3 (40)
-//    4K60          | 4 (80)           | 4 (80)
+//    4K60          | 5 (80)           | 5 (80)
 // ===============================================================================
 
 #ifndef UI_STREAM_BITRATE_LUT_H
@@ -111,15 +114,40 @@ enum StreamBitrateLutFrameRate : int {
     kFps60 = 1
 };
 
-/// Bitrate preset index (0..4 = 5/10/20/40/80 Mbps, the standard Moonlight
-/// client values).
+/// Bitrate selection index (0..5 = 5/10/20/40/60/80 Mbps, the standard
+/// Moonlight client values; 6 = the user-entered custom value).
 enum StreamBitrateLutBitrate : int {
     kBitrate5  = 0,
     kBitrate10 = 1,
     kBitrate20 = 2,
     kBitrate40 = 3,
-    kBitrate80 = 4
+    kBitrate60 = 4,
+    kBitrate80 = 5,
+    kBitrateCustom = 6
 };
+
+/// Returns true when the given bitrate selection index is the user-entered
+/// custom value.
+inline bool isCustomBitrateIndex(int bitrateIndex) {
+    return bitrateIndex == kBitrateCustom;
+}
+
+/// Returns the bitrate in Mbps for a selection index. Preset indexes map to
+/// their fixed values; the custom index maps to customBitrateMbps (the
+/// caller's stored user-entered value). Unknown indexes map to 20 (the
+/// historical default), mirroring the ternary-chain fallback elsewhere.
+inline int bitrateMbpsForIndex(int bitrateIndex, int customBitrateMbps) {
+    switch (bitrateIndex) {
+    case kBitrate5:  return 5;
+    case kBitrate10: return 10;
+    case kBitrate20: return 20;
+    case kBitrate40: return 40;
+    case kBitrate60: return 60;
+    case kBitrate80: return 80;
+    case kBitrateCustom: return customBitrateMbps;
+    default: return 20;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Codec resolution helpers
@@ -167,8 +195,9 @@ inline int clampResolutionForCodec(int codecIndex, int resolutionIndex,
 // Bitrate lookup
 // ---------------------------------------------------------------------------
 
-/// Returns the auto-selected bitrate preset index (0..4) for the given stream
-/// specs. The selected bitrate is the standard Moonlight client value for the
+/// Returns the auto-selected bitrate preset index (0..5, never the custom
+/// index) for the given stream specs. The selected bitrate is the standard
+/// Moonlight client value for the resolution/frame-rate. The decoder level
 /// resolution/frame-rate. The decoder level is selected independently as the
 /// max of the resolution floor and the bitrate requirement (see
 /// VideoDecoder.cpp), so the configured level always covers the stream.

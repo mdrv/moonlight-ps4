@@ -62,6 +62,7 @@ struct StreamStatisticsRenderState {
     std::string frameDecodeTime; ///< Frame Decoding, e.g. "3.2 ms".
     std::string framePresentTime;///< Frame Presentation, e.g. "1.8 ms".
     std::string frameTotalTime;  ///< Time per Frame, e.g. "5.0 ms".
+    std::string battery;         ///< e.g. "87%" / "Charging (87%)". Empty = hidden.
 };
 
 // ---------------------------------------------------------------------------

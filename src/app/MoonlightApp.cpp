@@ -903,16 +903,24 @@ AppResult MoonlightApp::initialize() {
         diagPrint("[app] MouseEmulationOverlayRenderer initialized (dormant)");
     }
 
-    // 15.5. Initialize the UpdateManager and trigger an asynchronous check for updates.
+    // 15.5. Initialize the UpdateManager and trigger an asynchronous check for
+    //       updates. The background check is gated on the Auto Update Check
+    //       setting; the manual "Check for Updates" row is unaffected.
     if (m_updateManager) {
         if (m_updateManager->initialize(m_httpClient.get())) {
-            diagPrint("[app] UpdateManager initialized; starting background check");
-            m_updateManager->checkForUpdatesAsync();
+            const bool autoCheck = m_settingsManager
+                                       ? m_settingsManager->settings().autoUpdateCheck
+                                       : true;
+            if (autoCheck) {
+                diagPrint("[app] UpdateManager initialized; starting background check");
+                m_updateManager->checkForUpdatesAsync();
+            } else {
+                diagPrint("[app] UpdateManager initialized (auto check disabled)");
+            }
         } else {
             diagPrint("[app] UpdateManager initialize failed (non-fatal)");
         }
     }
-
     // 16. Clear the compositor to the fallback background.
     m_uiCompositor->clear(kFallbackBgR, kFallbackBgG, kFallbackBgB, 255);
 
@@ -1888,12 +1896,26 @@ void MoonlightApp::update(float deltaTime) {
     //       active ImeDialog lifecycle each frame and route the returned text
     //       back to the overlay.
     if (m_ui && m_ui->isInitialized() && !m_streamActive) {
-        if (m_ui->isAddHostOpen() && m_ui->isAddHostImeActive() &&
-            m_imeDialog && !m_imeDialog->isActive()) {
-            diagPrint("[app] Add Host ImeDialog request detected");
-            openAddHostIme();
+        // Add Host overlay ImeDialog (IP / Port / Hostname fields).
+        if (m_ui->isAddHostOpen()) {
+            if (m_ui->isAddHostImeActive() &&
+                m_imeDialog && !m_imeDialog->isActive()) {
+                diagPrint("[app] Add Host ImeDialog request detected");
+                openAddHostIme();
+            }
+            updateAddHostIme();
         }
-        updateAddHostIme();
+        // Settings overlay ImeDialog (custom bitrate numpad). The two
+        // overlays are mutually exclusive, so each poll is gated by its
+        // owning overlay and the shared ImeDialog is never driven by both.
+        if (m_ui->isSettingsOpen()) {
+            if (m_ui->isSettingsImeActive() &&
+                m_imeDialog && !m_imeDialog->isActive()) {
+                diagPrint("[app] Settings bitrate ImeDialog request detected");
+                openSettingsBitrateIme();
+            }
+            updateSettingsBitrateIme();
+        }
     }
 
     // 6. Update UI presentation state (Boot timer, transitions).
@@ -3429,6 +3451,14 @@ void MoonlightApp::updateStreamStatistics() {
         static_cast<float>(m_latestFrameDecodeUs + m_latestFramePresentUs) /
         1000.0f;
 
+    // Controller battery (primary pad) for the overlay row; the row stays
+    // hidden when the platform cannot provide a sane report.
+    if (m_input) {
+        const ps4::PadBatteryInfo battery = m_input->controllerBattery(0);
+        snap.batteryValid = battery.valid;
+        snap.batteryPercent = battery.percent;
+        snap.batteryCharging = battery.charging;
+    }
     m_ui->setStreamStatistics(snap);
 }
 
@@ -4965,15 +4995,21 @@ void MoonlightApp::handleActivateApplication(ml::HostId hostId,
         target.height = (effRes == ml::StreamResolution::R720p) ? 720 :
                         (effRes == ml::StreamResolution::R4K) ? 2160 : 1080;
         target.fps = (s.frameRate == ml::StreamFrameRate::Fps30) ? 30 : 60;
-        // Bitrate in kbps from the Mbps setting (5/10/20/40/80 Mbps, the
-        // standard Moonlight client presets). The decoder level is selected
+        // Bitrate in kbps from the Mbps setting (5/10/20/40/60/80 Mbps
+        // presets plus the user-entered Custom value, validated 1..150 on
+        // entry — see StreamBitrateLut.h). The decoder level is selected
         // independently as the max of the resolution floor and the bitrate
         // requirement (see VideoDecoder.cpp), so the configured level always
         // covers the stream.
+        const int customMbps = (s.customBitrateMbps >= 1 &&
+                                s.customBitrateMbps <= 200)
+                                   ? s.customBitrateMbps : 20;
         target.bitrate = (s.bitrate == ml::StreamBitrate::B5) ? 5000 :
                          (s.bitrate == ml::StreamBitrate::B10) ? 10000 :
                          (s.bitrate == ml::StreamBitrate::B40) ? 40000 :
-                         (s.bitrate == ml::StreamBitrate::B80) ? 80000 : 20000;
+                         (s.bitrate == ml::StreamBitrate::B60) ? 60000 :
+                         (s.bitrate == ml::StreamBitrate::B80) ? 80000 :
+                         customMbps * 1000;
         target.muteHostSpeakers = s.muteHostSpeakers;
         target.optimizeGameSettings = s.optimizeGameSettings;
 
@@ -6095,7 +6131,10 @@ void MoonlightApp::openSettingsOverlay() {
     view.bitrateIndex = (s.bitrate == ml::StreamBitrate::B5) ? 0 :
                         (s.bitrate == ml::StreamBitrate::B10) ? 1 :
                         (s.bitrate == ml::StreamBitrate::B40) ? 3 :
-                        (s.bitrate == ml::StreamBitrate::B80) ? 4 : 2;
+                        (s.bitrate == ml::StreamBitrate::B60) ? 4 :
+                        (s.bitrate == ml::StreamBitrate::B80) ? 5 :
+                        (s.bitrate == ml::StreamBitrate::BCustom) ? 6 : 2;
+    view.customBitrateMbps = s.customBitrateMbps;
     view.quitAppOnStreamExit = s.quitAppOnStreamExit;
     view.presentationStyleIndex =
         (s.presentationStyle == ml::PresentationStyle::Grid) ? 1 : 0;
@@ -6115,6 +6154,7 @@ void MoonlightApp::openSettingsOverlay() {
     view.stickDeadzonePercent = s.stickDeadzonePercent;
     view.swapFaceButtons = s.swapFaceButtons;
     view.gyroMotionEnabled = s.gyroMotionEnabled;
+    view.autoUpdateCheck = s.autoUpdateCheck;
     m_ui->setSettingsView(view);
 
     m_settingsOverlayOpen = true;
@@ -6141,8 +6181,11 @@ void MoonlightApp::closeSettingsOverlay(const ui::SettingsViewState& edited) {
     s.bitrate = (edited.bitrateIndex == 0) ? ml::StreamBitrate::B5 :
                 (edited.bitrateIndex == 1) ? ml::StreamBitrate::B10 :
                 (edited.bitrateIndex == 3) ? ml::StreamBitrate::B40 :
-                (edited.bitrateIndex == 4) ? ml::StreamBitrate::B80 :
+                (edited.bitrateIndex == 4) ? ml::StreamBitrate::B60 :
+                (edited.bitrateIndex == 5) ? ml::StreamBitrate::B80 :
+                (edited.bitrateIndex == 6) ? ml::StreamBitrate::BCustom :
                                              ml::StreamBitrate::B20;
+    s.customBitrateMbps = edited.customBitrateMbps;
     s.quitAppOnStreamExit = edited.quitAppOnStreamExit;
     s.presentationStyle = (edited.presentationStyleIndex == 0)
                               ? ml::PresentationStyle::PlayStation
@@ -6157,6 +6200,7 @@ void MoonlightApp::closeSettingsOverlay(const ui::SettingsViewState& edited) {
     s.stickDeadzonePercent = edited.stickDeadzonePercent;
     s.swapFaceButtons = edited.swapFaceButtons;
     s.gyroMotionEnabled = edited.gyroMotionEnabled;
+    s.autoUpdateCheck = edited.autoUpdateCheck;
     m_settingsManager->setSettings(s);
 
     if (m_input) {
@@ -7274,6 +7318,65 @@ void MoonlightApp::updateAddHostIme() {
         // previous field value is left unchanged.
         if (m_ui && m_ui->isInitialized()) {
             m_ui->setAddHostImeResult(result.accepted, result.text);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Settings bitrate ImeDialog helpers
+// ---------------------------------------------------------------------------
+
+/// Open the PS4 ImeDialog (numeric numpad OSK) for the custom bitrate value
+/// in the Settings overlay. Called when the user presses Cross on the
+/// Bitrate row while the Custom option is selected. Returns true if the
+/// dialog was opened.
+bool MoonlightApp::openSettingsBitrateIme() {
+    if (!m_ui || !m_imeDialog) {
+        return false;
+    }
+    if (!m_ui->isSettingsOpen() || !m_ui->isSettingsImeActive()) {
+        return false;
+    }
+
+    // Prefill with the current custom value; the OSK is numeric-only and
+    // capped at 3 digits (the 1..150 Mbps validation happens in UiManager).
+    std::string initialText;
+    if (!m_ui->getSettingsImeRequest(initialText)) {
+        return false;
+    }
+
+    // Pass the system's Enter Button Assignment so the OSK confirm/back
+    // mapping follows the user's setting (see openAddHostIme).
+    const bool crossIsAccept = m_input && m_input->isCrossAccept();
+    bool opened = m_imeDialog->open(initialText, "Bitrate (Mbps)",
+                                    3, true, crossIsAccept);
+    diagPrint(opened ? "[app] bitrate ImeDialog opened"
+                     : "[app] bitrate ImeDialog open FAILED");
+    if (!opened) {
+        // The dialog could not be opened (e.g., the application is not
+        // active or the sysmodule failed to load). Reset the Settings
+        // ImeDialog state so the overlay is not left stuck waiting for a
+        // dialog that never appeared.
+        if (m_ui && m_ui->isInitialized()) {
+            m_ui->setSettingsImeResult(false, "");
+        }
+    }
+    return opened;
+}
+
+/// Poll the active Settings bitrate ImeDialog lifecycle. Called once per
+/// frame from update(). When the dialog closes, the returned text is routed
+/// back to the Settings overlay (validated in UiManager).
+void MoonlightApp::updateSettingsBitrateIme() {
+    if (!m_imeDialog || !m_imeDialog->isActive()) {
+        return;
+    }
+    ps4::ImeDialogResult result;
+    if (m_imeDialog->update(result)) {
+        // Route the result back to the Settings overlay. On cancel (or an
+        // invalid value) the previous custom bitrate is left unchanged.
+        if (m_ui && m_ui->isInitialized()) {
+            m_ui->setSettingsImeResult(result.accepted, result.text);
         }
     }
 }
