@@ -504,11 +504,25 @@ GfxResult GfxManager::beginFrame() {
     Impl* impl = m_impl;
     FrameResource& frame = impl->frames[m_frameIndex];
 
-    // Ensure the frame resource is safe to reuse: the display must no longer
-    // be showing this buffer (flip completed).
-    if (frame.submitted) {
-        // Wait for the flip that presented this buffer to complete.
-        // Use the flip event queue to avoid busy-spinning.
+    // Ensure no framebuffer is still on screen. A VideoOut buffer is scanned
+    // out from the moment its flip executes until the NEXT flip executes, so
+    // the only safe moment to write a buffer is when every flip submitted so
+    // far has executed (the flip queue is drained). With kFrameCount == 2 the
+    // buffer beginFrame() hands out is then exactly the one the display is
+    // NOT scanning out. Waiting only for the buffer's own flip (the previous
+    // behavior) returned right after that buffer had entered scanout, so the
+    // GPU write raced the display scanout and the first display-tile row kept
+    // showing stale content (a ~64 px desynced band at the top of the screen).
+    //
+    // This wait also paces the main loop to the display refresh rate and keeps
+    // at most one flip pending, so present() never hits a full flip queue.
+    // (The very first frame still races the initial scanout of buffer 0; that
+    // frame is the static boot screen, so it is not visible.)
+    // Use the flip event queue to avoid busy-spinning.
+    if (impl->flipCount > 0) {
+        const int64_t lastSubmittedFlipArg =
+            static_cast<int64_t>(impl->flipCount) - 1;
+
         OrbisVideoOutFlipStatus flipStatus;
         int32_t rc = sceVideoOutGetFlipStatus(impl->videoOutHandle, &flipStatus);
         if (rc != ORBIS_OK) {
@@ -517,10 +531,10 @@ GfxResult GfxManager::beginFrame() {
                              static_cast<uint32_t>(rc));
         }
 
-        // The flip is complete when the flip status count has advanced past
-        // the flipArg we submitted for this frame.
-        if (flipStatus.flipArg < frame.flipArg) {
-            // Wait on the flip event queue until the flip completes.
+        // Drained when the flip status has advanced past the flipArg of the
+        // last submitted flip (every submitted flip has executed).
+        if (flipStatus.flipArg < lastSubmittedFlipArg) {
+            // Wait on the flip event queue until the queue drains.
             OrbisKernelEvent evt;
             int32_t count = 0;
             for (;;) {
@@ -536,7 +550,7 @@ GfxResult GfxManager::beginFrame() {
                     return GfxResult(GfxResultCategory::SynchronizationFailure,
                                      static_cast<uint32_t>(rc));
                 }
-                if (flipStatus.flipArg >= frame.flipArg) {
+                if (flipStatus.flipArg >= lastSubmittedFlipArg) {
                     break;
                 }
             }
@@ -691,24 +705,25 @@ void GfxManager::shutdown() {
     m_frameActive = false;
 
     // 2. Wait for any outstanding display usage to complete so resources
-    //    are not released while still in use.
-    for (uint32_t i = 0; i < kFrameCount; ++i) {
-        FrameResource& frame = impl->frames[i];
-        if (frame.submitted) {
-            OrbisVideoOutFlipStatus flipStatus;
-            int32_t rc = sceVideoOutGetFlipStatus(impl->videoOutHandle, &flipStatus);
-            if (rc == ORBIS_OK && flipStatus.flipArg < frame.flipArg) {
-                OrbisKernelEvent evt;
-                int32_t count = 0;
-                for (;;) {
-                    rc = sceKernelWaitEqueue(impl->flipQueue, &evt, 1, &count, nullptr);
-                    if (rc != ORBIS_OK) {
-                        break;  // give up waiting; proceed with teardown
-                    }
-                    rc = sceVideoOutGetFlipStatus(impl->videoOutHandle, &flipStatus);
-                    if (rc != ORBIS_OK || flipStatus.flipArg >= frame.flipArg) {
-                        break;
-                    }
+    //    are not released while still in use. Same rule as beginFrame():
+    //    every submitted flip must have executed before the buffers are
+    //    released (a buffer is scanned out until the next flip executes).
+    if (impl->flipCount > 0) {
+        const int64_t lastSubmittedFlipArg =
+            static_cast<int64_t>(impl->flipCount) - 1;
+        OrbisVideoOutFlipStatus flipStatus;
+        int32_t rc = sceVideoOutGetFlipStatus(impl->videoOutHandle, &flipStatus);
+        if (rc == ORBIS_OK && flipStatus.flipArg < lastSubmittedFlipArg) {
+            OrbisKernelEvent evt;
+            int32_t count = 0;
+            for (;;) {
+                rc = sceKernelWaitEqueue(impl->flipQueue, &evt, 1, &count, nullptr);
+                if (rc != ORBIS_OK) {
+                    break;  // give up waiting; proceed with teardown
+                }
+                rc = sceVideoOutGetFlipStatus(impl->videoOutHandle, &flipStatus);
+                if (rc != ORBIS_OK || flipStatus.flipArg >= lastSubmittedFlipArg) {
+                    break;
                 }
             }
         }
