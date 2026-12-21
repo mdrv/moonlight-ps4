@@ -1,0 +1,62 @@
+name: Build PS4 PKG
+
+on:
+  push:
+    branches: [main, fix/top-strip-tear]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      OO_PS4_TOOLCHAIN: /opt/OpenOrbis/PS4Toolchain
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # Mirrors Dockerfile.builder on the runner (natko's reproducible builder,
+      # without Docker): clang-18 stack + libssl1.1 + toolchain v0.5.4 + OpenGNM.
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18 cmake make python3-pyelftools
+
+      - name: Install libssl1.1 for OpenOrbis .NET tools (PkgTool.Core)
+        run: |
+          LIBSSL_DEB=$(curl -fsSL http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/ \
+            | grep -oE 'libssl1\.1_1\.1\.1[^"]*_amd64\.deb' | sort -V | tail -n 1)
+          wget -q "http://archive.ubuntu.com/ubuntu/pool/main/o/openssl/${LIBSSL_DEB:-libssl1.1_1.1.1f-1ubuntu2_amd64.deb}" \
+            -O /tmp/libssl1.1.deb
+          sudo dpkg -i /tmp/libssl1.1.deb
+
+      - name: Install OpenOrbis toolchain v0.5.4
+        run: |
+          wget -q https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz -O /tmp/tc.tar.gz
+          sudo mkdir -p /opt
+          sudo tar -xzf /tmp/tc.tar.gz -C /opt
+          sudo chmod +x "$OO_PS4_TOOLCHAIN/bin/linux/"*
+
+      - name: Build and install OpenGNM (4b295ca)
+        run: |
+          git clone https://github.com/PS4-OpenGNM/opengnm.git /tmp/opengnm
+          cd /tmp/opengnm
+          git checkout 4b295ca
+          cp config.orbis.mak config.mak
+          make CC=clang-18 AR=llvm-ar-18 -j"$(nproc)"
+          sudo make install DESTDIR="$OO_PS4_TOOLCHAIN"
+          sudo cp libopengnm.a "$OO_PS4_TOOLCHAIN/lib/"
+
+      - name: Build PKG
+        run: CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)" make all
+
+      - name: Upload PKG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: moonlight-ps4-pkg
+          path: '*.pkg'
+          if-no-files-found: error
+          retention-days: 30
