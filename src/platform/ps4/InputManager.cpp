@@ -240,6 +240,10 @@ struct InputManager::Impl {
         PadBatteryInfo battery;
         /// One-shot padprobe.log flag (first successful probe per run).
         bool probeLogged = false;
+        /// Battery-hunt trace state (padprobe.log periodic lines).
+        uint64_t lastProbeTraceUs = 0;
+        int probeTraceLines = 0;
+        uint8_t lastInfoTail[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     };
 
     static constexpr int kSlotCount = InputManager::kMaxControllers;
@@ -251,13 +255,21 @@ struct InputManager::Impl {
 
     // --- Battery probe ------------------------------------------------------
     /// Probe one slot's battery report. scePadGetControllerInformation is the
-    /// only pad information query linked by the project; its undocumented
-    /// tail bytes are the only candidate region for battery data. The probe
-    /// validates strictly (level 0..100, charge state 0..3, rejects the
-    /// all-zero tail), degrading to an invalid report rather than displaying
-    /// nonsense. The first successful probe per slot is logged to
-    /// /data/moonlight-mp/padprobe.log for field diagnosis.
+    /// only pad information query linked by the project. OpenOrbis's struct
+    /// layout may not match real firmware, so the one-shot field dump logs
+    /// EVERY byte of both OrbisPadInformation and OrbisPadData (incl. the
+    /// undocumented ext[16]/unknown[15] regions of the data struct). While no
+    /// valid report is found, a compact trace line is appended every ~10 s
+    /// (max 48) so the field data can be diffed while the pad charges and
+    /// discharges. All output goes to /data/moonlight-mp/padprobe.log.
     void probePadBattery(PadSlot& slot, int slotIndex) {
+        auto hexDump = [](char* dst, const void* src, size_t n) {
+            const uint8_t* p = static_cast<const uint8_t*>(src);
+            for (size_t i = 0; i < n; ++i) {
+                sprintf(dst + 2 * i, "%02x", p[i]);
+            }
+            dst[2 * n] = '\0';
+        };
         if (slot.padHandle < 0) {
             slot.battery = PadBatteryInfo();
             return;
@@ -267,6 +279,15 @@ struct InputManager::Impl {
         const int32_t rc = scePadGetControllerInformation(slot.padHandle, &info);
         if (rc != 0) {
             slot.battery = PadBatteryInfo();
+            if (!slot.probeLogged) {
+                slot.probeLogged = true;
+                FILE* pf = fopen("/data/moonlight-mp/padprobe.log", "a");
+                if (pf) {
+                    fprintf(pf, "[padprobe] slot=%d GetControllerInformation rc=0x%08X (call failed)\n",
+                            slotIndex, static_cast<unsigned>(rc));
+                    fclose(pf);
+                }
+            }
             return;
         }
         const uint8_t levelCandidate = info.unknown[0];
@@ -274,26 +295,36 @@ struct InputManager::Impl {
         const bool zeroTail = (levelCandidate == 0 && stateCandidate == 0);
         const bool valid = (levelCandidate <= 100 && stateCandidate <= 3 &&
                             !zeroTail);
-        // Log the first successful probe per slot to /data/moonlight-mp/
-        // padprobe.log (one line per app run): the undocumented tail bytes
-        // are the only battery candidate, and the raw firmware report makes
-        // field diagnosis possible (FTP the file off the console).
+        memcpy(slot.lastInfoTail, info.unknown, sizeof(slot.lastInfoTail));
         if (!slot.probeLogged) {
             slot.probeLogged = true;
             FILE* pf = fopen("/data/moonlight-mp/padprobe.log", "a");
             if (pf) {
+                char hex[(2 * sizeof(OrbisPadData)) + 1];
+                hexDump(hex, &info, sizeof(info));
                 fprintf(pf,
-                        "[padprobe] slot=%d connected=%d connType=%u devClass=%d ",
-                        slotIndex, static_cast<int>(info.connected),
+                        "[padprobe] slot=%d size=%u density=%.2f res=%u/%u dz=%u/%u connType=%u count=%u connected=%d devClass=%d info=%s\n",
+                        slotIndex, static_cast<unsigned>(sizeof(OrbisPadInformation)),
+                        info.touchpadDensity,
+                        static_cast<unsigned>(info.touchResolutionX),
+                        static_cast<unsigned>(info.touchResolutionY),
+                        static_cast<unsigned>(info.stickDeadzoneL),
+                        static_cast<unsigned>(info.stickDeadzoneR),
                         static_cast<unsigned>(info.connectionType),
-                        static_cast<int>(info.deviceClass));
-                fprintf(pf,
-                        "size=%u tail=%02x %02x %02x %02x %02x %02x %02x %02x ",
-                        static_cast<unsigned>(sizeof(OrbisPadInformation)),
-                        info.unknown[0], info.unknown[1], info.unknown[2],
-                        info.unknown[3], info.unknown[4], info.unknown[5],
-                        info.unknown[6], info.unknown[7]);
-                fprintf(pf, "valid=%d\n", valid ? 1 : 0);
+                        static_cast<unsigned>(info.count),
+                        static_cast<int>(info.connected),
+                        static_cast<int>(info.deviceClass), hex);
+                OrbisPadData pd;
+                memset(&pd, 0, sizeof(pd));
+                const int32_t rd = scePadReadState(slot.padHandle, &pd);
+                if (rd == 0) {
+                    hexDump(hex, &pd, sizeof(pd));
+                    fprintf(pf, "[padprobe] slot=%d data(%uB)=%s\n",
+                            slotIndex, static_cast<unsigned>(sizeof(OrbisPadData)), hex);
+                } else {
+                    fprintf(pf, "[padprobe] slot=%d ReadState rc=0x%08X\n",
+                            slotIndex, static_cast<unsigned>(rd));
+                }
                 fclose(pf);
             }
         }
@@ -303,6 +334,38 @@ struct InputManager::Impl {
             slot.battery.charging = (stateCandidate == 1);
         } else {
             slot.battery = PadBatteryInfo();
+            const uint64_t nowUs = static_cast<uint64_t>(sceKernelGetProcessTime());
+            if (slot.probeTraceLines < 48 &&
+                (slot.lastProbeTraceUs == 0 ||
+                 nowUs - slot.lastProbeTraceUs >= 10000000ull)) {
+                slot.lastProbeTraceUs = nowUs;
+                ++slot.probeTraceLines;
+                FILE* pf = fopen("/data/moonlight-mp/padprobe.log", "a");
+                if (pf) {
+                    OrbisPadData pd;
+                    memset(&pd, 0, sizeof(pd));
+                    if (scePadReadState(slot.padHandle, &pd) == 0) {
+                        char hex[(2 * sizeof(OrbisPadData)) + 1];
+                        hexDump(hex, pd.ext, sizeof(pd.ext));
+                        fprintf(pf,
+                                "[padprobe-t] slot=%d infotail=%02x%02x%02x%02x%02x%02x%02x%02x ext=%s count=%u unk15=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
+                                slotIndex,
+                                slot.lastInfoTail[0], slot.lastInfoTail[1],
+                                slot.lastInfoTail[2], slot.lastInfoTail[3],
+                                slot.lastInfoTail[4], slot.lastInfoTail[5],
+                                slot.lastInfoTail[6], slot.lastInfoTail[7],
+                                hex, static_cast<unsigned>(pd.count),
+                                pd.unknown[0], pd.unknown[1], pd.unknown[2],
+                                pd.unknown[3], pd.unknown[4], pd.unknown[5],
+                                pd.unknown[6], pd.unknown[7], pd.unknown[8],
+                                pd.unknown[9], pd.unknown[10], pd.unknown[11],
+                                pd.unknown[12], pd.unknown[13], pd.unknown[14]);
+                    } else {
+                        fprintf(pf, "[padprobe-t] slot=%d ReadState failed\n", slotIndex);
+                    }
+                    fclose(pf);
+                }
+            }
         }
     }
 
