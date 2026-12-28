@@ -125,8 +125,13 @@ constexpr const char* kHelpInStreamAssignments = "IN-STREAM SHORTCUTS & CONTROLS
 constexpr const char* kHelpPsShareReserved = "PS and Share buttons on the controller cannot be mapped in-stream (PlayStation OS reserved).";
 /// Exit stream (Help instruction). Used by the Help screen.
 constexpr const char* kHelpExitStream = "Exit Stream: Hold [Options] + [L3] for 1 second";
-/// PS button (Help instruction). Used by the Help screen.
+/// PS button (in-stream exit hint). Used by the exit hint panel, which is
+/// fixed-width with no wrapping — keep this string short.
 constexpr const char* kHelpPsButton = "Host Guide / Steam Overlay: Press L1 + R1 + [Options]";
+/// PS button (Help screen line). Same length class as the reserved-buttons
+/// note above so the fixed-height help block does not grow; the two Guide
+/// options are rows in Settings, where their labels say what they do.
+constexpr const char* kHelpGuide = "Host Guide: L1 + R1 + [Options]; Hold mode and 2-finger touchpad click (Settings)";
 /// SELECT / START buttons (Help instruction). Used by the Help screen.
 constexpr const char* kHelpSelectStart = "Start / Select: Press [Options] for Start, Click [TouchpadL] (Left half) for Select";
 /// DS4 Touchpad click (Help instruction). Used by the Help screen.
@@ -166,6 +171,10 @@ constexpr const char* kHostSection = "HOST";
 constexpr const char* kGamepadSection = "GAMEPAD";
 /// Planned (disabled-row value). Used by the Settings panel.
 constexpr const char* kPlanned = "Planned";
+/// Guide Chord Mode (settings row label). Used by the Settings panel.
+constexpr const char* kSettingGuideChordMode = "Guide Chord Mode";
+/// Touchpad 2-Finger Guide (settings row label). Used by the Settings panel.
+constexpr const char* kSettingTwoFingerGuide = "Touchpad 2-Finger Guide";
 
 // --- Settings footer --------------------------------------------------------
 /// App name (Settings footer). Used by the Settings panel footer.
@@ -173,7 +182,7 @@ constexpr const char* kAppName = "Moonlight MP for PlayStation 4";
 /// Version label (Settings footer). Used by the Settings panel footer.
 constexpr const char* kVersionLabel = "github.com/mdrv/moonlight-ps4";
 /// Version number (Settings footer). Used by the Settings panel footer.
-constexpr const char* kVersionNumber = "3.43";
+constexpr const char* kVersionNumber = "3.44";
 
 // --- Stream statistics row labels ------------------------------------------
 /// Resolution (statistics row label). Used by the StreamStatistics overlay.

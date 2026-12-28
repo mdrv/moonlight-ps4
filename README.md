@@ -127,7 +127,8 @@ make
 | **Game Pause / Start** | Options |
 | **Select / View / Back** | Touchpad Click (Left half) |
 | **Native DualShock 4 Touchpad Button** | Touchpad Click (Right half) |
-| **Host PS / Guide Button / Steam Overlay** | `L1 + R1 + Options` |
+| **Host PS / Guide Button / Steam Overlay** | `L1 + R1 + Options` — **Pulse** (default): one 80 ms press; **Hold** (Settings → Guide Chord Mode): Guide stays pressed while the chord is held, so host-side tools that chord on a held PS button (e.g. the mdrv-ds daemon) work in-stream |
+| **Host PS / Guide Button (held, touchpad)** | Touchpad Click with 2 fingers resting on it (Settings → Touchpad 2-Finger Guide; only while Mouse Emulation is OFF) |
 | **Exit Stream to Menu** | Hold `Options + L3` for 1 sec (any controller) |
 | **Toggle Mouse Emulation Mode** | `Options + Touchpad Click` (Player 1) |
 

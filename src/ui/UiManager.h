@@ -180,6 +180,11 @@ struct SettingsViewState {
     bool swapFaceButtons = false;
     /// Gyro motion reporting toggle (Off/On).
     bool gyroMotionEnabled = true;
+    /// Synthetic Guide chord mode: 0 = Pulse (one 80 ms press per chord),
+    /// 1 = Hold (Guide held while L1 + R1 + Options are held).
+    int  guideChordModeIndex = 0;
+    /// Touchpad 2-finger Guide hold (mouse emulation OFF only).
+    bool twoFingerGuide = false;
     /// Check for updates automatically at startup (manual check unaffected).
     bool autoUpdateCheck = true;
 };

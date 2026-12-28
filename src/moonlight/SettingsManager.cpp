@@ -349,6 +349,27 @@ bool SettingsManager::initialize() {
             continue;
         }
 
+        // --- guide_chord_mode ----------------------------------------------
+        // Optional key. Missing key → default (Pulse). Known values: "pulse"
+        // or "hold". Unknown/corrupt value → default (Pulse). Never fails
+        // settings loading.
+        if (strncmp(key, "guide_chord_mode", keyLen) == 0 && keyLen == 16) {
+            if (strncmp(value, "hold", 4) == 0) {
+                m_impl->settings.guideChordMode = GuideChordMode::Hold;
+            } else if (strncmp(value, "pulse", 5) == 0) {
+                m_impl->settings.guideChordMode = GuideChordMode::Pulse;
+            }
+            // Invalid value → keep default (Pulse).
+            continue;
+        }
+
+        // --- two_finger_guide ----------------------------------------------
+        if (strncmp(key, "two_finger_guide", keyLen) == 0 && keyLen == 16) {
+            long v = strtol(value, nullptr, 10);
+            m_impl->settings.twoFingerGuide = (v == 1);
+            continue;
+        }
+
         // --- auto_update_check ---------------------------------------------
         // Optional key. Missing key → default (ON). Known values: 0 or 1.
         // Unknown/corrupt value → default (ON). Never fails settings loading.
@@ -455,6 +476,9 @@ bool SettingsManager::save() {
     const char* presentation =
         (m_impl->settings.presentationStyle == PresentationStyle::Grid)
             ? "grid" : "playstation";
+    const char* guideChordMode =
+        (m_impl->settings.guideChordMode == GuideChordMode::Hold)
+            ? "hold" : "pulse";
     const int streamStats = m_impl->settings.streamStatisticsEnabled ? 1 : 0;
     const int muteHost = m_impl->settings.muteHostSpeakers ? 1 : 0;
     const int optimize = m_impl->settings.optimizeGameSettings ? 1 : 0;
@@ -480,6 +504,8 @@ bool SettingsManager::save() {
     fprintf(f, "stick_deadzone=%d\n", m_impl->settings.stickDeadzonePercent);
     fprintf(f, "swap_face_buttons=%d\n", m_impl->settings.swapFaceButtons ? 1 : 0);
     fprintf(f, "gyro_motion=%d\n", m_impl->settings.gyroMotionEnabled ? 1 : 0);
+    fprintf(f, "guide_chord_mode=%s\n", guideChordMode);
+    fprintf(f, "two_finger_guide=%d\n", m_impl->settings.twoFingerGuide ? 1 : 0);
     fprintf(f, "auto_update_check=%d\n",
             m_impl->settings.autoUpdateCheck ? 1 : 0);
 

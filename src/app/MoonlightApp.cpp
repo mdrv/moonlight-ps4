@@ -5538,11 +5538,15 @@ void MoonlightApp::startStreamSession(const ml::StreamSessionDescriptor& session
     if (m_controllerInputStreaming) {
         const bool swapFaceButtons = m_settingsManager ? m_settingsManager->settings().swapFaceButtons : false;
         const bool gyroMotionEnabled = m_settingsManager ? m_settingsManager->settings().gyroMotionEnabled : true;
+        const ml::GuideChordMode guideChordMode = m_settingsManager ? m_settingsManager->settings().guideChordMode : ml::GuideChordMode::Pulse;
+        const bool twoFingerGuide = m_settingsManager ? m_settingsManager->settings().twoFingerGuide : false;
         m_controllerInputStreaming->start(
             m_streamSessionManager->currentSessionGeneration(),
             false,
             swapFaceButtons,
-            gyroMotionEnabled);
+            gyroMotionEnabled,
+            guideChordMode,
+            twoFingerGuide);
     }
 
     diagPrint("[stream] session handoff accepted — LiStartConnection scheduled on worker");
@@ -6130,6 +6134,9 @@ void MoonlightApp::openSettingsOverlay() {
     view.stickDeadzonePercent = s.stickDeadzonePercent;
     view.swapFaceButtons = s.swapFaceButtons;
     view.gyroMotionEnabled = s.gyroMotionEnabled;
+    view.guideChordModeIndex =
+        (s.guideChordMode == ml::GuideChordMode::Hold) ? 1 : 0;
+    view.twoFingerGuide = s.twoFingerGuide;
     view.autoUpdateCheck = s.autoUpdateCheck;
     m_ui->setSettingsView(view);
 
@@ -6176,6 +6183,10 @@ void MoonlightApp::closeSettingsOverlay(const ui::SettingsViewState& edited) {
     s.stickDeadzonePercent = edited.stickDeadzonePercent;
     s.swapFaceButtons = edited.swapFaceButtons;
     s.gyroMotionEnabled = edited.gyroMotionEnabled;
+    s.guideChordMode = (edited.guideChordModeIndex == 1)
+                           ? ml::GuideChordMode::Hold
+                           : ml::GuideChordMode::Pulse;
+    s.twoFingerGuide = edited.twoFingerGuide;
     s.autoUpdateCheck = edited.autoUpdateCheck;
     m_settingsManager->setSettings(s);
 

@@ -99,6 +99,22 @@ enum class PresentationStyle : uint8_t {
     Grid
 };
 
+/// Synthetic Guide (PS / Home) button behavior for the L1 + R1 + Options
+/// chord.
+///
+/// The PS4 OS reserves the PS and Share buttons, so the host never sees a
+/// native Guide press from the controller. This setting chooses how the
+/// client synthesizes one: Pulse sends a single short press per chord (the
+/// default, unchanged legacy behavior); Hold keeps the Guide button pressed
+/// for as long as the chord is held. Host-side tools that implement their own
+/// "hold PS, press a button" chords on top of the virtual Xbox pad (e.g. the
+/// mdrv-ds daemon) need the held form to see the modifier down while the
+/// second button arrives.
+enum class GuideChordMode : uint8_t {
+    Pulse,  ///< One 80 ms Guide press per chord (default).
+    Hold    ///< Guide held while L1 + R1 + Options are held.
+};
+
 /// Authoritative persistent stream settings.
 struct Settings {
     StreamResolution resolution = StreamResolution::R1080p;
@@ -133,6 +149,14 @@ struct Settings {
     bool             swapFaceButtons = false;
     /// Enable gyro and accelerometer motion reports to the host. Default true.
     bool             gyroMotionEnabled = true;
+    /// Synthetic Guide chord behavior for L1 + R1 + Options (see
+    /// GuideChordMode). Default Pulse.
+    GuideChordMode   guideChordMode = GuideChordMode::Pulse;
+    /// When true (and mouse emulation is OFF), a touchpad click pressed with
+    /// both touch points active holds the Guide button until the click is
+    /// released or a finger lifts, instead of forwarding as
+    /// Back/Touchpad. Default false.
+    bool             twoFingerGuide = false;
     /// When true, the app checks GitHub for a newer release at startup and
     /// prompts to download/install it. The manual "Check for Updates" row
     /// in the Settings overlay works regardless of this setting. Default ON.

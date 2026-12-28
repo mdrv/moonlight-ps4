@@ -100,8 +100,8 @@ float SettingsRenderer::rowTop(int rowIndex) const {
     // Rows 6-9 (Presentation Style, Show Quit App Dialog, Check for Updates,
     // Auto Update Check) are under the CLIENT header.
     // Rows 10-11 (Speakers, Game Optimization) are under the HOST header.
-    // Rows 12-14 (Stick Deadzone, Swap Face Buttons, Gyro Motion) are under
-    // the GAMEPAD header.
+    // Rows 12-16 (Stick Deadzone, Swap Face Buttons, Gyro Motion, Guide Chord
+    // Mode, Touchpad 2-Finger Guide) are under the GAMEPAD header.
     const float baseY = panelY() + margin() + titleBlockHeight() + sectionHeaderHeight();
     if (rowIndex <= 5) {
         return baseY + rowIndex * rowHeight();
@@ -118,7 +118,7 @@ float SettingsRenderer::rowTop(int rowIndex) const {
     if (rowIndex <= 11) {
         return hostRowTop + (rowIndex - 10) * rowHeight();
     }
-    // Rows 12-14: after row 11, a separator, and the GAMEPAD header.
+    // Rows 12-16: after row 11, a separator, and the GAMEPAD header.
     const float gamepadRowTop =
         hostRowTop + 2 * rowHeight() + separatorHeight() + sectionHeaderHeight();
     return gamepadRowTop + (rowIndex - 12) * rowHeight();
@@ -216,8 +216,9 @@ void SettingsRenderer::renderFull(const SettingsRenderState& state,
     comp.drawText(ps4::FontRasterizer::FontFace::Bold, UiStrings::kGamepadSection,
                   contentX, gamepadHeaderY + baselineY, 200, 200, 210);
 
-    // Rows 12-14 (Stick Deadzone, Swap Face Buttons, Gyro Motion) under GAMEPAD.
-    for (int i = 12; i < 15 && i < static_cast<int>(state.rows.size()); ++i) {
+    // Rows 12-16 (Stick Deadzone, Swap Face Buttons, Gyro Motion, Guide Chord
+    // Mode, Touchpad 2-Finger Guide) under GAMEPAD.
+    for (int i = 12; i < 17 && i < static_cast<int>(state.rows.size()); ++i) {
         drawRow(state.rows[i], i, rowTop(i), comp);
     }
 

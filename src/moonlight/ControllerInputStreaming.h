@@ -41,6 +41,8 @@
 
 #include <cstdint>
 
+#include "SettingsManager.h"             // ml::GuideChordMode (session-scoped setting)
+
 namespace ps4 {
 class InputManager;
 }
@@ -128,8 +130,18 @@ public:
     /// toggled in-stream via Options + TouchPad Click.
     /// `swapFaceButtons`: whether Cross/Circle are swapped on the host.
     /// `gyroMotionEnabled`: whether to announce gyro/accel capabilities and stream IMU data.
+    /// `guideChordMode`: synthetic Guide chord behavior for L1 + R1 + Options.
+    ///   Pulse sends one 80 ms Guide press per chord (default); Hold keeps the
+    ///   Guide button pressed while the chord is held, which host-side tools
+    ///   that chord on a held PS button (e.g. the mdrv-ds daemon) need to work
+    ///   in-stream.
+    /// `twoFingerGuide`: when true, a touchpad click pressed with both touch
+    ///   points active holds the Guide button until the click is released or a
+    ///   finger lifts (mouse emulation OFF only).
     void start(uint32_t sessionGeneration, bool mouseEmulationEnabled,
-               bool swapFaceButtons = false, bool gyroMotionEnabled = true);
+               bool swapFaceButtons = false, bool gyroMotionEnabled = true,
+               GuideChordMode guideChordMode = GuideChordMode::Pulse,
+               bool twoFingerGuide = false);
 
     /// Stop forwarding. Sends a neutral controller state and releases all
     /// keys/buttons if the connection is still usable, then resets local

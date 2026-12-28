@@ -155,17 +155,38 @@ struct ControllerInputStreaming::Impl {
     bool inputReady = false;          ///< True once the target input channel is ready.
     bool swapFaceButtons = false;     ///< Cross <-> Circle swap
     bool gyroMotionEnabled = true;    ///< Gyro/accel announcement & reports
+    GuideChordMode guideChordMode = GuideChordMode::Pulse; ///< Guide chord behavior
+    bool twoFingerGuide = false;      ///< 2-finger touchpad Guide hold (emulation OFF)
 
     // --- High-frequency (250 Hz) polling thread -----------------------------
     pthread_t pollerThread;
     bool pollerRunning = false;
     std::atomic<bool> pollerStop{false};
 
-    // --- Guide chord state tracking (L1 + R1 + Options -> PS/Guide pulse) ---
+    // --- Guide chord state tracking (L1 + R1 + Options -> PS/Guide) ---------
+    // Pulse mode sends one 80 ms Guide press per chord. Hold mode keeps Guide
+    // down for as long as the chord is held (host-side tools that chord on a
+    // held PS button, e.g. mdrv-ds, need the held form); it needs no timer
+    // because the flag tracks the physical chord release, then drains like
+    // Pulse so L1/R1/Options stay suppressed until all three are released.
     struct GuideChordState {
-        enum class Phase { Idle, Neutral, Pulse, Drain };
+        enum class Phase { Idle, Neutral, Pulse, Hold, Drain };
         Phase phase = Phase::Idle;
         uint64_t releaseUs = 0;
+    };
+
+    // --- Two-finger touchpad Guide state tracking ---------------------------
+    // A touchpad click that starts with both touch points active (and without
+    // Options held, so the Options-based chords keep precedence) is claimed as
+    // a Guide modifier. The claim is decided once, on the click's rising edge,
+    // so a click that begins as a 1-finger press (already forwarded as
+    // Back/Touchpad) never converts mid-click. The claim outlives the Guide
+    // flag: a finger lifting releases the Guide while the click itself stays
+    // suppressed until the physical click ends, so a half-finished guide click
+    // never leaks out as a Back/Touchpad press.
+    struct TouchGuideState {
+        bool claimed = false;        ///< Current click gesture belongs to the Guide modifier.
+        bool clickWasPressed = false; ///< Click state on the previous frame (rising-edge detect).
     };
 
     // --- Exit chord state tracking (Options + L3 on P1) ---------------------
@@ -195,6 +216,7 @@ struct ControllerInputStreaming::Impl {
         bool firstPacketLogged = false;
         GuideChordState guideChord;
         ExitChordState exitChord;
+        TouchGuideState touchGuide;
     };
 
     static constexpr int kMaxControllers = ps4::InputManager::kMaxControllers;
@@ -222,6 +244,7 @@ struct ControllerInputStreaming::Impl {
             controllers[i].firstPacketLogged = false;
             controllers[i].guideChord = GuideChordState{};
             controllers[i].exitChord = ExitChordState{};
+            controllers[i].touchGuide = TouchGuideState{};
         }
     }
 
@@ -278,11 +301,22 @@ struct ControllerInputStreaming::Impl {
     //                                 Suppress Options and L3 from the host.
     //   2. Options + TouchPad Click → local mouse-assist toggle (handled in update()).
     //                                 Suppress Options and the touchpad click.
-    //   3. L1 + R1 + Options        → Guide chord filter (sends 80ms PS/Guide pulse;
-    //                                 suppresses L1, R1, and Options until all released).
-    //   4. Options                  → Host Options/Start (PLAY_FLAG).
-    //   5. Touchpad Click           → Host Touchpad / Back / Select (BACK_FLAG).
-    //   6. Otherwise                → normal standalone button mapping.
+    //   3. L1 + R1 + Options        → Guide chord filter (Pulse mode: 80ms PS/Guide
+    //                                 pulse; Hold mode: PS/Guide held while the chord
+    //                                 is held; suppresses L1, R1, and Options until
+    //                                 all released).
+    //   4. Touchpad 2-finger click  → Guide modifier (twoFingerGuide setting, mouse
+    //                                 emulation OFF): holds PS/Guide while the click
+    //                                 and both touch points stay down, and claims the
+    //                                 click (no Back/Touchpad forwarding) until it is
+    //                                 released.
+    //   5. Options                  → Host Options/Start (PLAY_FLAG).
+    //   6. Touchpad Click           → Host Touchpad / Back / Select (BACK_FLAG).
+    //   7. Otherwise                → normal standalone button mapping.
+    //
+    // The Guide chord (3) and the two-finger touchpad modifier (4) are
+    // independent hold sources for SPECIAL_FLAG: either one keeps it down, and
+    // it releases only when both are gone.
     //
     // When `mouseEmulationActive` is true, Cross and Circle are consumed as
     // mouse buttons (emitted by processMouseEmulation) and are NOT forwarded
@@ -294,8 +328,11 @@ struct ControllerInputStreaming::Impl {
                                 bool isPrimaryController,
                                 bool mouseEmulationActive,
                                 bool swapFace,
+                                GuideChordMode guideChordMode,
+                                bool twoFingerGuideEnabled,
                                 GuideChordState& guide,
-                                ExitChordState& exitState) {
+                                ExitChordState& exitState,
+                                TouchGuideState& touchGuide) {
         const uint32_t b = s.buttons;
         const uint64_t now = static_cast<uint64_t>(sceKernelGetProcessTime());
 
@@ -380,6 +417,28 @@ struct ControllerInputStreaming::Impl {
             }
         }
 
+        // Two-finger Guide modifier (twoFingerGuide setting, mouse emulation
+        // OFF): a touchpad click that starts with both touch points active
+        // holds PS/Guide. Options-based chords keep precedence, so a click
+        // that begins while Options is held is never claimed. The claim is
+        // decided only on the click's rising edge (a click that starts as a
+        // 1-finger press is never converted mid-click). The claim suppresses
+        // Back/Touchpad forwarding for the whole click; the Guide flag itself
+        // drops as soon as the click ends or a finger lifts.
+        bool touchGuideHeld = false;
+        if (twoFingerGuideEnabled && !mouseEmulationActive) {
+            if (!touchpadPressed) {
+                touchGuide.claimed = false;
+            } else if (!touchGuide.clickWasPressed) {
+                touchGuide.claimed =
+                    s.touchFingers >= 2 && !optionsPressed;
+            }
+            touchGuideHeld = touchGuide.claimed && s.touchFingers >= 2;
+        } else {
+            touchGuide.claimed = false;
+        }
+        touchGuide.clickWasPressed = touchpadPressed;
+
         // Options maps directly to Host Options / Start (PLAY_FLAG).
         if ((optionsPressed && !suppressOptionsForExit && !mouseAssistChord) ||
             pulseOptionsForExit) {
@@ -390,7 +449,10 @@ struct ControllerInputStreaming::Impl {
         // When mouse emulation is OFF:
         // If clicked on left half (touchX < 960) -> Back/Select (BACK_FLAG).
         // If clicked on right half (touchX >= 960) or no touch -> DS4 Touchpad Button (TOUCHPAD_FLAG).
-        if (touchpadPressed && !mouseAssistChord && !mouseEmulationActive) {
+        // A click claimed by the two-finger Guide modifier is never forwarded
+        // (the claim holds until the physical click is released).
+        if (touchpadPressed && !mouseAssistChord && !mouseEmulationActive &&
+            !touchGuide.claimed) {
             if (s.touchActive && s.touchX < kTouchpadXMidpoint) {
                 flags |= kFlagBack;
             } else {
@@ -408,39 +470,73 @@ struct ControllerInputStreaming::Impl {
             flags |= kFlagR3;
         }
 
-        // Guide Chord Filter: L1 + R1 + Options -> PS / Guide button (SPECIAL_FLAG)
-        // Sends an 80 ms Guide pulse, and suppresses L1, R1, and Options until
-        // all three chord buttons are fully released.
+        // Guide Chord Filter: L1 + R1 + Options -> PS / Guide button (SPECIAL_FLAG).
+        // Pulse mode (the default) sends one 80 ms Guide press; Hold mode keeps
+        // Guide down for as long as the chord is held, which host-side tools
+        // that chord on a held PS button (e.g. mdrv-ds) need. Both modes
+        // suppress L1, R1, and Options until all three chord buttons are fully
+        // released, and do not start while the touchpad is clicked (the click
+        // already belongs to another chord).
         const int kChordMask = kFlagL1 | kFlagR1 | kFlagOptions;
         const bool chordHeld = l1Pressed && r1Pressed && optionsPressed;
+
+        bool suppressChordButtons = false;
+        bool guideDown = touchGuideHeld;
 
         switch (guide.phase) {
         case GuideChordState::Phase::Idle:
             if (chordHeld && !touchpadPressed && !exitChordHeld && !mouseAssistChord) {
                 // Release previously forwarded buttons before pressing Guide.
                 guide.phase = GuideChordState::Phase::Neutral;
-                return flags & ~kChordMask;
+                suppressChordButtons = true;
             }
             break;
 
         case GuideChordState::Phase::Neutral:
-            guide.phase = GuideChordState::Phase::Pulse;
-            guide.releaseUs = now + kButtonPulseUs;
-            return (flags & ~kChordMask) | kFlagSpecial;
+            if (guideChordMode == GuideChordMode::Hold) {
+                guide.phase = GuideChordState::Phase::Hold;
+            } else {
+                guide.phase = GuideChordState::Phase::Pulse;
+                guide.releaseUs = now + kButtonPulseUs;
+            }
+            suppressChordButtons = true;
+            guideDown = true;
+            break;
 
         case GuideChordState::Phase::Pulse:
+            suppressChordButtons = true;
             if (now < guide.releaseUs) {
-                return (flags & ~kChordMask) | kFlagSpecial;
+                guideDown = true;
+            } else {
+                guide.phase = GuideChordState::Phase::Drain;
             }
-            guide.phase = GuideChordState::Phase::Drain;
-            return flags & ~kChordMask;
+            break;
+
+        case GuideChordState::Phase::Hold:
+            suppressChordButtons = true;
+            if (chordHeld) {
+                guideDown = true;
+            } else {
+                // A chord button was released: drop Guide and drain so L1, R1,
+                // and Options stay suppressed until all three are released.
+                guide.phase = GuideChordState::Phase::Drain;
+            }
+            break;
 
         case GuideChordState::Phase::Drain:
         default:
+            suppressChordButtons = true;
             if (!l1Pressed && !r1Pressed && !optionsPressed) {
                 guide.phase = GuideChordState::Phase::Idle;
             }
-            return flags & ~kChordMask;
+            break;
+        }
+
+        if (suppressChordButtons) {
+            flags &= ~kChordMask;
+        }
+        if (guideDown) {
+            flags |= kFlagSpecial;
         }
 
         return flags;
@@ -471,11 +567,13 @@ struct ControllerInputStreaming::Impl {
 
     // --- Helper: send a neutral state for a specific controller slot --------
     // Bypasses buildButtonFlags() and resets chord state so a disconnect or
-    // stream stop mid-pulse never sends a synthetic button press (e.g. PS/Guide).
+    // stream stop mid-pulse/mid-hold never sends a synthetic button press or
+    // leaves PS/Guide stuck down on the host.
     void sendMultiNeutralState(short controllerNumber, uint16_t activeGamepadMask) {
         if (controllerNumber >= 0 && controllerNumber < kMaxControllers) {
             controllers[controllerNumber].guideChord = GuideChordState{};
             controllers[controllerNumber].exitChord = ExitChordState{};
+            controllers[controllerNumber].touchGuide = TouchGuideState{};
             controllers[controllerNumber].lastSentFlags = 0;
         }
         if (!inputReady) {
@@ -970,7 +1068,8 @@ struct ControllerInputStreaming::Impl {
 
             const int flags = Impl::buildButtonFlags(
                 state, isPrimary, mouseEmulationActive, swapFaceButtons,
-                track.guideChord, track.exitChord);
+                guideChordMode, twoFingerGuide,
+                track.guideChord, track.exitChord, track.touchGuide);
 
             bool changed = !track.havePreviousState || isNewConnection ||
                            (flags != track.lastSentFlags);
@@ -1027,6 +1126,9 @@ struct ControllerInputStreaming::Impl {
 
             if (changed || refresh) {
                 // If Guide chord is pulsing, neutralize sticks and triggers
+                // (the short pulse only; a held Guide — Hold phase or the
+                // two-finger touchpad modifier — keeps the player's sticks
+                // live, since a hold is too long to blank the sticks for).
                 ps4::ControllerState outState = state;
                 if (track.guideChord.phase == GuideChordState::Phase::Neutral ||
                     track.guideChord.phase == GuideChordState::Phase::Pulse) {
@@ -1166,7 +1268,9 @@ void ControllerInputStreaming::shutdown() {
 void ControllerInputStreaming::start(uint32_t sessionGeneration,
                                      bool mouseEmulationEnabled,
                                      bool swapFaceButtons,
-                                     bool gyroMotionEnabled) {
+                                     bool gyroMotionEnabled,
+                                     GuideChordMode guideChordMode,
+                                     bool twoFingerGuide) {
     if (!m_impl->initialized) {
         return;
     }
@@ -1177,6 +1281,8 @@ void ControllerInputStreaming::start(uint32_t sessionGeneration,
     m_impl->inputReadyLogged = false;
     m_impl->swapFaceButtons = swapFaceButtons;
     m_impl->gyroMotionEnabled = gyroMotionEnabled;
+    m_impl->guideChordMode = guideChordMode;
+    m_impl->twoFingerGuide = twoFingerGuide;
     m_impl->resetControllers();
     m_impl->heldMouseButtons = 0;
     for (int i = 0; i < 256; ++i) {
@@ -1212,11 +1318,13 @@ void ControllerInputStreaming::start(uint32_t sessionGeneration,
 
     char buf[160];
     snprintf(buf, sizeof(buf),
-             "[input] controller streaming start generation=%u mouseEmulation=%d swapFace=%d gyro=%d 250Hz=%d",
+             "[input] controller streaming start generation=%u mouseEmulation=%d swapFace=%d gyro=%d guideChord=%d twoFingerGuide=%d 250Hz=%d",
              static_cast<unsigned>(sessionGeneration),
              mouseEmulationEnabled ? 1 : 0,
              swapFaceButtons ? 1 : 0,
              gyroMotionEnabled ? 1 : 0,
+             guideChordMode == GuideChordMode::Hold ? 1 : 0,
+             twoFingerGuide ? 1 : 0,
              m_impl->pollerRunning ? 1 : 0);
     cisDiagPrint(buf);
 }

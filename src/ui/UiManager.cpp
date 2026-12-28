@@ -1389,6 +1389,12 @@ bool UiManager::buildSettingsRenderState(SettingsRenderState& out) const {
     addRow("Gyro Motion",
            m_impl->settingsView.gyroMotionEnabled ? "On" : "Off",
            true, 14);
+    addRow(UiStrings::kSettingGuideChordMode,
+           m_impl->settingsView.guideChordModeIndex == 0 ? "Pulse" : "Hold",
+           true, 15);
+    addRow(UiStrings::kSettingTwoFingerGuide,
+           m_impl->settingsView.twoFingerGuide ? "On" : "Off",
+           true, 16);
 
     out = std::move(state);
     return true;
@@ -2090,7 +2096,7 @@ void UiManager::processInput(const UiInput& input) {
         if (input.upPressed && m_impl->settingsSelectedRow > 0) {
             m_impl->settingsSelectedRow--;
         }
-    if (input.downPressed && m_impl->settingsSelectedRow < 14) {
+    if (input.downPressed && m_impl->settingsSelectedRow < 16) {
             m_impl->settingsSelectedRow++;
         }
         if (m_impl->settingsSelectedRow != prevRow) {
@@ -2640,6 +2646,15 @@ void UiManager::Impl::cycleSettingsRow(int rowIndex, int direction) {
         break;
     case 14:
         settingsView.gyroMotionEnabled = !settingsView.gyroMotionEnabled;
+        break;
+    case 15:
+        // Two options: Pulse (one 80 ms Guide press per chord) / Hold
+        // (Guide held while L1 + R1 + Options are held). A toggle.
+        settingsView.guideChordModeIndex =
+            (settingsView.guideChordModeIndex == 0) ? 1 : 0;
+        break;
+    case 16:
+        settingsView.twoFingerGuide = !settingsView.twoFingerGuide;
         break;
     default:
         break;
