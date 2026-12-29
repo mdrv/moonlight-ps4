@@ -330,6 +330,12 @@ public:
     /// List).
     bool isTouchpadJustPressed() const;
 
+    /// L1 just pressed (switches to the previous Settings tab).
+    bool isL1JustPressed() const;
+
+    /// R1 just pressed (switches to the next Settings tab).
+    bool isR1JustPressed() const;
+
     /// Returns true when Cross is the accept/enter button (Western
     /// convention), false when Circle is the accept/enter button (Japanese
     /// convention). Defaults to true (Cross) because the OpenOrbis

@@ -1886,6 +1886,8 @@ void MoonlightApp::update(float deltaTime) {
             uiInput.optionsPressed = m_input->isOptionsJustPressed();
             uiInput.squarePressed = m_input->isSquareJustPressed();
             uiInput.touchpadPressed = m_input->isTouchpadJustPressed();
+            uiInput.l1Pressed = m_input->isL1JustPressed();
+            uiInput.r1Pressed = m_input->isR1JustPressed();
         }
         m_ui->processInput(uiInput);
     }
@@ -6740,29 +6742,46 @@ int MoonlightApp::settingsDirtyRects(const ui::SettingsRenderState& prev,
         return count;
     }
 
+    // --- Tab change ---------------------------------------------------------
+    // A tab switch (L1/R1) redraws the strip highlight, swaps the visible
+    // rows and moves/resizes the panel (per-page height), so dirty both tab
+    // pages. Covers the selection jump that comes with the switch.
+    if (prev.selectedTab != cur.selectedTab) {
+        addRect(m_settingsRenderer->panelBounds(prev.selectedTab));
+        addRect(m_settingsRenderer->panelBounds(cur.selectedTab));
+    }
+
     // --- Selection change ---------------------------------------------------
     // Dirty the OLD and NEW selected row bounds. The old row must be redrawn
     // to clear its highlight; the new row must be redrawn to draw its
     // highlight. Without dirtying the old row, its highlight box stays on
-    // screen after focus moves away.
+    // screen after focus moves away. Row bounds are per-tab, so each row is
+    // measured on its own tab (they can differ across a tab switch).
     if (prev.selectedIndex != cur.selectedIndex) {
         if (prev.selectedIndex >= 0) {
-            addRect(m_settingsRenderer->rowBounds(prev.selectedIndex));
+            addRect(m_settingsRenderer->rowBounds(prev.selectedIndex,
+                                                  prev.selectedTab));
         }
         if (cur.selectedIndex >= 0) {
-            addRect(m_settingsRenderer->rowBounds(cur.selectedIndex));
+            addRect(m_settingsRenderer->rowBounds(cur.selectedIndex,
+                                                  cur.selectedTab));
         }
     }
 
     // --- Value change -------------------------------------------------------
-    // Compare row-by-row. A changed row dirties only that row's bounds.
+    // Compare the active tab's rows row-by-row. A changed row dirties only
+    // that row's bounds. Rows on inactive tabs are not drawn, so a change to
+    // them needs no invalidation (the tab switch itself recomposes).
     const size_t common = prev.rows.size() < cur.rows.size()
                               ? prev.rows.size() : cur.rows.size();
-    for (size_t i = 0; i < common; ++i) {
+    const int tab = cur.selectedTab;
+    const int firstRow = ui::settingsTabFirstRow(tab);
+    const int lastRow = firstRow + ui::settingsTabRowCount(tab);
+    for (int i = firstRow; i < lastRow && i < static_cast<int>(common); ++i) {
         if (prev.rows[i].label != cur.rows[i].label ||
             prev.rows[i].value != cur.rows[i].value ||
             prev.rows[i].enabled != cur.rows[i].enabled) {
-            addRect(m_settingsRenderer->rowBounds(static_cast<int>(i)));
+            addRect(m_settingsRenderer->rowBounds(i, tab));
         }
     }
 

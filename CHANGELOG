@@ -1,3 +1,7 @@
+V3.45 - 2026-12-29
+	Reorganize the Settings overlay into four tabs (Stream, Client, Host, Gamepad) switched with L1/R1, one page per tab with a tab strip, per-page panel sizing, and an input-hints legend
+	Fix the Settings "Check for Updates" action losing unsaved edits: pending changes are now committed and persisted before the update check starts
+
 V3.42 - 2026-11-28
 	Raise libSceHttp response header limit to 32 KiB and expand HTTP/SSL pools to handle GitHub's large 302 redirect headers
 	Implement manual multi-hop HTTP redirect following (301/302/303/307/308) in HttpClient::performDownload for cross-host GitHub CDN downloads

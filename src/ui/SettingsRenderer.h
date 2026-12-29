@@ -18,14 +18,14 @@
 // OpenOrbis Moonlight client — CPU Settings overlay renderer.
 //
 // Consumes a plain `SettingsRenderState` snapshot produced by UiManager and
-// draws the Settings overlay (centered modal dialog + rows) into
-// the shared CPU UiCompositor surface, which is then presented through the
-// UiBlitter. It is deliberately NOT a generic widget/scene-graph/layout
-// framework.
+// draws the Settings overlay (centered modal dialog + tab strip + the active
+// tab's rows) into the shared CPU UiCompositor surface, which is then
+// presented through the UiBlitter. It is deliberately NOT a generic
+// widget/scene-graph/layout framework.
 //
 // Ownership model:
 //   UiManager          : state, navigation, intents, Settings open/closed,
-//                        selected row, Settings values.
+//                        selected row and tab, Settings values.
 //   SettingsRenderer   : presentation only (layout + drawing into UiCompositor).
 //
 // This header exposes only project-owned types. No OpenOrbis SDK types appear here.
@@ -40,12 +40,61 @@
 
 #include "platform/ps4/UiCompositor.h"   // ps4::UiCompositor, ps4::Rect
 #include "UiManager.h"                   // ui::SettingsRenderState, ui::SettingsRowRenderData
+#include "UiStrings.h"                   // ui::UiStrings tab labels
 
 namespace ps4 {
 class FontRasterizer;
 }
 
 namespace ui {
+
+// ---------------------------------------------------------------------------
+// Settings tabs
+// ---------------------------------------------------------------------------
+
+/// Number of Settings tabs. One tab per former Settings section, in the same
+/// order (Stream, Client, Host, Gamepad).
+constexpr int kSettingsTabCount = 4;
+
+/// Global row range covered by one Settings tab. Rows are identified by the
+/// global Settings row id space (0..16) that UiManager navigation and
+/// `SettingsRenderState::selectedIndex` use; each tab shows a contiguous
+/// slice of that space.
+struct SettingsTabRange {
+    int firstRow;  ///< First global row id on the tab.
+    int rowCount;  ///< Number of rows (global ids firstRow..firstRow+rowCount-1).
+};
+
+/// One entry per tab, indexed by tab id (0 = Stream, 1 = Client, 2 = Host,
+/// 3 = Gamepad). Single source of truth for the tab ranges: both the
+/// renderer's per-page geometry and UiManager's navigation bounds read this
+/// table, so they can never disagree.
+constexpr SettingsTabRange kSettingsTabRanges[kSettingsTabCount] = {
+    {0, 6},    // Stream: Resolution .. Stream Statistics.
+    {6, 4},    // Client: Presentation Style .. Auto Update Check.
+    {10, 2},   // Host: Speakers, Game Optimization.
+    {12, 5},   // Gamepad: Stick Deadzone .. Touchpad 2-Finger Guide.
+};
+
+/// First global row id on Settings tab `tab`.
+/// Precondition: 0 <= tab < kSettingsTabCount.
+constexpr int settingsTabFirstRow(int tab) {
+    return kSettingsTabRanges[tab].firstRow;
+}
+
+/// Number of rows on Settings tab `tab`.
+/// Precondition: 0 <= tab < kSettingsTabCount.
+constexpr int settingsTabRowCount(int tab) {
+    return kSettingsTabRanges[tab].rowCount;
+}
+
+/// Title-case label drawn in the tab strip for Settings tab `tab`.
+constexpr const char* kSettingsTabLabels[kSettingsTabCount] = {
+    UiStrings::kTabStream,
+    UiStrings::kTabClient,
+    UiStrings::kTabHost,
+    UiStrings::kTabGamepad,
+};
 
 // ---------------------------------------------------------------------------
 // SettingsRenderer
@@ -84,51 +133,65 @@ public:
 
     // --- Layout / visual bounds helpers ------------------------------------
     // These are the single source of Settings visual-bounds arithmetic, so
-    // dirty-region invalidation and rendering never disagree.
+    // dirty-region invalidation and rendering never disagree. The panel is
+    // one page per tab, so the panel height/position and the row positions
+    // depend on the active tab.
 
     /// Screen-space bounds of the full-screen dim layer.
     ps4::Rect dimBounds() const;
 
-    /// Screen-space bounds of the centered Settings modal panel.
-    ps4::Rect panelBounds() const;
+    /// Screen-space bounds of the centered Settings modal panel for tab
+    /// `tab`.
+    ps4::Rect panelBounds(int tab) const;
 
-    /// Screen-space bounds of the row at `rowIndex`. A few pixels of
-    /// conservative padding are included.
-    ps4::Rect rowBounds(int rowIndex) const;
+    /// Screen-space bounds of the row at global id `rowIndex` on tab
+    /// `tab`. A few pixels of conservative padding are included.
+    ps4::Rect rowBounds(int rowIndex, int tab) const;
 
     // --- Rendering ----------------------------------------------------------
 
-    /// Full-compose the Settings overlay (dim + panel + all rows) for the given
-    /// state into `comp`. Used when the Settings overlay opens.
+    /// Full-compose the Settings overlay (dim + panel + tab strip + the
+    /// active tab's rows + legend + footer) for the given state into `comp`.
     void renderFull(const SettingsRenderState& state, ps4::UiCompositor& comp);
 
 private:
     // --- Layout geometry ----------------------------------------------------
     float panelW() const { return 960.0f; }
-    float panelH() const { return 1020.0f; }
+    /// Per-page panel height: title block + tab strip + the tab's rows +
+    /// legend + footer, plus the top/bottom margins.
+    float panelH(int tab) const {
+        return margin() + titleBlockHeight() + stripHeight() + stripGap() +
+               settingsTabRowCount(tab) * rowHeight() + footerGap() +
+               legendBlockHeight() + footerBlockHeight() + margin();
+    }
     float panelX() const { return (1920.0f - panelW()) * 0.5f; }
-    float panelY() const { return (1080.0f - panelH()) * 0.5f; }
+    float panelY(int tab) const { return (1080.0f - panelH(tab)) * 0.5f; }
     float margin() const { return 24.0f; }
     float rowHeight() const { return 40.0f; }
     float titleBlockHeight() const { return 44.0f; }
-    float sectionHeaderHeight() const { return 28.0f; }
-    float separatorHeight() const { return 22.0f; }
+    /// Tab strip band height under the title.
+    float stripHeight() const { return 48.0f; }
+    /// Gap between the tab strip and the first row.
+    float stripGap() const { return 8.0f; }
+    /// Gap between the last row and the legend line.
+    float footerGap() const { return 12.0f; }
+    /// Legend block height (one RegularSmall line + breathing room).
+    float legendBlockHeight() const { return 30.0f; }
+    /// Footer block height (two RegularSmall lines + breathing room).
+    float footerBlockHeight() const { return 64.0f; }
 
-    /// The Y position of the top of the row at `rowIndex`. Rows 0-5 are under
-    /// the STREAM header; rows 6-9 (Presentation Style, Show Quit App Dialog,
-    /// Check for Updates, Auto Update Check) are under the CLIENT header;
-    /// rows 10-11 (Speakers, Game Optimization) are under the HOST header;
-    /// rows 12-16 (Stick Deadzone, Swap Face Buttons, Gyro Motion, Guide Chord
-    /// Mode, Touchpad 2-Finger Guide) are under the GAMEPAD header.
-    float rowTop(int rowIndex) const;
+    /// The Y position of the top of the row at global id `rowIndex` when
+    /// tab `tab` is active: the rows stack directly under the tab strip,
+    /// starting at the tab's first global row id.
+    float rowTop(int rowIndex, int tab) const;
+
+    /// Draw the tab strip (four equal slots under the title; the active tab
+    /// gets a selection fill and an accent underline) into `comp`.
+    void drawTabStrip(const SettingsRenderState& state, ps4::UiCompositor& comp);
 
     /// Draw a single row into `comp` at the given Y position.
     void drawRow(const SettingsRowRenderData& row, int rowIndex,
                  float rowY, ps4::UiCompositor& comp);
-
-    /// Draw the section separator lines (between STREAM/CLIENT/HOST/INPUT)
-    /// into `comp`.
-    void drawSeparators(ps4::UiCompositor& comp);
 
     // --- State --------------------------------------------------------------
     ps4::FontRasterizer* m_fonts = nullptr;

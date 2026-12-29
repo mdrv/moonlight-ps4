@@ -35,6 +35,7 @@
 
 #include "UiStrings.h"
 #include "StreamBitrateLut.h"   // ui::autoBitrateIndexFor / clampResolutionForCodec
+#include "SettingsRenderer.h"   // ui::kSettingsTabCount / settingsTabFirstRow / settingsTabRowCount
 
 #include <cstdio>    // printf, fflush, snprintf
 #include <cstring>   // memset
@@ -247,6 +248,10 @@ struct UiManager::Impl {
 
     // --- Pending intent -----------------------------------------------------
     UiIntent pendingIntent;          ///< One-frame pending intent.
+    /// Second intent slot: emitters that need two intents processed in order
+    /// stage the second here (see pollIntent and the Settings "Check for
+    /// Updates" path). Normally None.
+    UiIntent followupIntent;
 
     // --- Pending UI sound intent -------------------------------------------
     UiSoundIntent pendingSoundIntent = UiSoundIntent::None;
@@ -288,7 +293,8 @@ struct UiManager::Impl {
 
     // --- Settings overlay state ---------------------------------------------
     bool settingsOverlayOpen = false;   ///< Whether the Settings overlay is open.
-    int  settingsSelectedRow = 0;       ///< Selected settings row (0..8).
+    int  settingsSelectedRow = 0;       ///< Selected settings row (global id 0..16).
+    int  settingsSelectedTab = 0;       ///< Active settings tab (0..kSettingsTabCount-1).
     SettingsViewState settingsView;     ///< Editable working copy.
     /// Whether a bitrate ImeDialog (numpad) entry is in progress for the
     /// Settings overlay. Mirrors addHostImeActive for the Settings context.
@@ -1298,6 +1304,7 @@ bool UiManager::buildSettingsRenderState(SettingsRenderState& out) const {
 
     SettingsRenderState state;
     state.selectedIndex = m_impl->settingsSelectedRow;
+    state.selectedTab = m_impl->settingsSelectedTab;
     state.crossIsAccept = m_impl->crossIsAccept;
 
     auto addRow = [&](const char* label, const char* value, bool enabled,
@@ -2092,11 +2099,35 @@ void UiManager::processInput(const UiInput& input) {
             return;
         }
 
+        // L1 / R1 switch the Settings tab. The selected row jumps to the
+        // target tab's first row so the navigation bounds below and the
+        // renderer's per-page geometry stay in agreement. The ranges come
+        // from the shared tables in SettingsRenderer.h.
+        if (input.l1Pressed) {
+            m_impl->settingsSelectedTab =
+                (m_impl->settingsSelectedTab + kSettingsTabCount - 1) %
+                kSettingsTabCount;
+            m_impl->settingsSelectedRow =
+                ui::settingsTabFirstRow(m_impl->settingsSelectedTab);
+            m_impl->pendingSoundIntent = UiSoundIntent::Cursor;
+        }
+        if (input.r1Pressed) {
+            m_impl->settingsSelectedTab =
+                (m_impl->settingsSelectedTab + 1) % kSettingsTabCount;
+            m_impl->settingsSelectedRow =
+                ui::settingsTabFirstRow(m_impl->settingsSelectedTab);
+            m_impl->pendingSoundIntent = UiSoundIntent::Cursor;
+        }
+
         const int prevRow = m_impl->settingsSelectedRow;
-        if (input.upPressed && m_impl->settingsSelectedRow > 0) {
+        const int tabFirstRow =
+            ui::settingsTabFirstRow(m_impl->settingsSelectedTab);
+        const int tabLastRow =
+            tabFirstRow + ui::settingsTabRowCount(m_impl->settingsSelectedTab) - 1;
+        if (input.upPressed && m_impl->settingsSelectedRow > tabFirstRow) {
             m_impl->settingsSelectedRow--;
         }
-    if (input.downPressed && m_impl->settingsSelectedRow < 16) {
+        if (input.downPressed && m_impl->settingsSelectedRow < tabLastRow) {
             m_impl->settingsSelectedRow++;
         }
         if (m_impl->settingsSelectedRow != prevRow) {
@@ -2114,10 +2145,18 @@ void UiManager::processInput(const UiInput& input) {
 
         if (input.acceptPressed) {
             if (m_impl->settingsSelectedRow == 8) {
-                // Check for updates
-                UiIntent intent(UiIntentType::CheckForUpdates);
-                intent.settings = m_impl->settingsView;
-                m_impl->pendingIntent = intent;
+                // Check for updates. Commit pending edits first: UiManager's
+                // pending-intent slot is single, so the committing
+                // CloseSettings intent (its handler persists the working
+                // copy) goes in the primary slot and the CheckForUpdates
+                // intent in the follow-up slot. pollIntent hands them out in
+                // order and MoonlightApp drains both in the same frame (while
+                // (pollIntent) loop), so the save lands before the update
+                // check starts and the overlay closes.
+                UiIntent closeIntent(UiIntentType::CloseSettings);
+                closeIntent.settings = m_impl->settingsView;
+                m_impl->pendingIntent = closeIntent;
+                m_impl->followupIntent = UiIntent(UiIntentType::CheckForUpdates);
                 m_impl->settingsOverlayOpen = false;
                 m_impl->pendingSoundIntent = UiSoundIntent::Accept;
                 return;
@@ -2273,6 +2312,7 @@ void UiManager::processInput(const UiInput& input) {
         if (input.optionsPressed) {
             m_impl->settingsOverlayOpen = true;
             m_impl->settingsSelectedRow = 0;
+            m_impl->settingsSelectedTab = 0;
             m_impl->pendingIntent = UiIntent(UiIntentType::OpenSettings);
             m_impl->pendingSoundIntent = UiSoundIntent::SettingsOpen;
         }
@@ -2322,6 +2362,7 @@ void UiManager::processInput(const UiInput& input) {
         if (input.optionsPressed) {
             m_impl->settingsOverlayOpen = true;
             m_impl->settingsSelectedRow = 0;
+            m_impl->settingsSelectedTab = 0;
             m_impl->pendingIntent = UiIntent(UiIntentType::OpenSettings);
             m_impl->pendingSoundIntent = UiSoundIntent::SettingsOpen;
             return;
@@ -2466,7 +2507,12 @@ bool UiManager::pollIntent(UiIntent& outIntent) {
 
     if (m_impl->pendingIntent.type != UiIntentType::None) {
         outIntent = m_impl->pendingIntent;
-        m_impl->pendingIntent = UiIntent();
+        // Promote the follow-up intent (normally None) so an emitter that
+        // needs two intents processed in order (Settings "Check for
+        // Updates": commit via CloseSettings, then CheckForUpdates) is
+        // delivered across consecutive polls.
+        m_impl->pendingIntent = m_impl->followupIntent;
+        m_impl->followupIntent = UiIntent();
         return true;
     }
     return false;

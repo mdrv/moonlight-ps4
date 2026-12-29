@@ -18,9 +18,9 @@
 // OpenOrbis Moonlight client — CPU Settings overlay renderer.
 //
 // Implements the SettingsRenderer: draws the Settings overlay (centered modal
-// dialog + rows) into the shared CPU UiCompositor surface using only fillRect /
-// strokeRect / drawText / clipping. It consumes a plain SettingsRenderState
-// snapshot and owns the Settings layout geometry.
+// dialog + tab strip + the active tab's rows) into the shared CPU UiCompositor
+// surface using only fillRect / strokeRect / drawText / clipping. It consumes
+// a plain SettingsRenderState snapshot and owns the Settings layout geometry.
 //
 // This translation unit contains no OpenOrbis SDK calls.
 // =============================================================================
@@ -86,46 +86,40 @@ bool SettingsRenderer::isInitialized() const {
 // Layout geometry
 // ---------------------------------------------------------------------------
 
+/// Clamp `tab` into the valid tab range so a malformed render snapshot can
+/// never index the shared tab tables out of bounds.
+static int clampSettingsTab(int tab) {
+    if (tab < 0) {
+        return 0;
+    }
+    if (tab >= kSettingsTabCount) {
+        return kSettingsTabCount - 1;
+    }
+    return tab;
+}
+
 ps4::Rect SettingsRenderer::dimBounds() const {
     return ps4::Rect{0, 0, 1920, 1080};
 }
 
-ps4::Rect SettingsRenderer::panelBounds() const {
-    return ps4::Rect{static_cast<int>(panelX()), static_cast<int>(panelY()),
-                     static_cast<int>(panelW()), static_cast<int>(panelH())};
+ps4::Rect SettingsRenderer::panelBounds(int tab) const {
+    const int t = clampSettingsTab(tab);
+    return ps4::Rect{static_cast<int>(panelX()), static_cast<int>(panelY(t)),
+                     static_cast<int>(panelW()), static_cast<int>(panelH(t))};
 }
 
-float SettingsRenderer::rowTop(int rowIndex) const {
-    // Rows 0-5 are under the STREAM header (after the title block).
-    // Rows 6-9 (Presentation Style, Show Quit App Dialog, Check for Updates,
-    // Auto Update Check) are under the CLIENT header.
-    // Rows 10-11 (Speakers, Game Optimization) are under the HOST header.
-    // Rows 12-16 (Stick Deadzone, Swap Face Buttons, Gyro Motion, Guide Chord
-    // Mode, Touchpad 2-Finger Guide) are under the GAMEPAD header.
-    const float baseY = panelY() + margin() + titleBlockHeight() + sectionHeaderHeight();
-    if (rowIndex <= 5) {
-        return baseY + rowIndex * rowHeight();
-    }
-    // Rows 6-9: after rows 0-5, a separator, and the CLIENT header.
-    const float clientRowTop =
-        baseY + 6 * rowHeight() + separatorHeight() + sectionHeaderHeight();
-    if (rowIndex <= 9) {
-        return clientRowTop + (rowIndex - 6) * rowHeight();
-    }
-    // Rows 10-11: after row 9, a separator, and the HOST header.
-    const float hostRowTop =
-        clientRowTop + 4 * rowHeight() + separatorHeight() + sectionHeaderHeight();
-    if (rowIndex <= 11) {
-        return hostRowTop + (rowIndex - 10) * rowHeight();
-    }
-    // Rows 12-16: after row 11, a separator, and the GAMEPAD header.
-    const float gamepadRowTop =
-        hostRowTop + 2 * rowHeight() + separatorHeight() + sectionHeaderHeight();
-    return gamepadRowTop + (rowIndex - 12) * rowHeight();
+float SettingsRenderer::rowTop(int rowIndex, int tab) const {
+    const int t = clampSettingsTab(tab);
+    // The active tab's rows stack directly under the tab strip, starting at
+    // the tab's first global row id.
+    const float baseY = panelY(t) + margin() + titleBlockHeight() +
+                        stripHeight() + stripGap();
+    return baseY + (rowIndex - settingsTabFirstRow(t)) * rowHeight();
 }
 
-ps4::Rect SettingsRenderer::rowBounds(int rowIndex) const {
-    const float y = rowTop(rowIndex);
+ps4::Rect SettingsRenderer::rowBounds(int rowIndex, int tab) const {
+    const int t = clampSettingsTab(tab);
+    const float y = rowTop(rowIndex, t);
     const int pad = 3;
     return ps4::Rect{static_cast<int>(panelX()) - pad,
                      static_cast<int>(y) - pad,
@@ -143,11 +137,15 @@ void SettingsRenderer::renderFull(const SettingsRenderState& state,
         return;
     }
 
-    // Centered modal panel (opaque/semi-opaque) with outline.
+    const int tab = clampSettingsTab(state.selectedTab);
+
+    // Centered modal panel (opaque/semi-opaque) with outline. The panel is
+    // one page per tab: its height (and thus its vertical position) follows
+    // the active tab's row count.
     const int px = static_cast<int>(panelX());
-    const int py = static_cast<int>(panelY());
+    const int py = static_cast<int>(panelY(tab));
     const int pw = static_cast<int>(panelW());
-    const int ph = static_cast<int>(panelH());
+    const int ph = static_cast<int>(panelH(tab));
     comp.fillRect(px, py, pw, ph,
                   UiTheme::kPanelFillR, UiTheme::kPanelFillG, UiTheme::kPanelFillB, 250);
     comp.strokeRect(px, py, pw, ph, 2,
@@ -161,116 +159,103 @@ void SettingsRenderer::renderFull(const SettingsRenderState& state,
     m_fonts->getHorizontalLayout(ps4::FontRasterizer::FontFace::Bold,
                                  baselineY, lineHeight);
     comp.drawText(ps4::FontRasterizer::FontFace::Bold, UiStrings::kSettings,
-                  contentX, panelY() + margin() + baselineY,
+                  contentX, panelY(tab) + margin() + baselineY,
                   UiTheme::kTextR, UiTheme::kTextG, UiTheme::kTextB);
 
     // Separator under the title.
-    const float titleBottom = panelY() + margin() + titleBlockHeight();
+    const float titleBottom = panelY(tab) + margin() + titleBlockHeight();
     comp.fillRect(px, static_cast<int>(titleBottom - 8.0f),
                   pw, 2, UiTheme::kSeparatorR, UiTheme::kSeparatorG, UiTheme::kSeparatorB, 255);
 
-    // "STREAM" section header.
-    const float streamHeaderY = titleBottom;
-    m_fonts->getHorizontalLayout(ps4::FontRasterizer::FontFace::Bold,
-                                 baselineY, lineHeight);
-    comp.drawText(ps4::FontRasterizer::FontFace::Bold, UiStrings::kStreamSection,
-                  contentX, streamHeaderY + baselineY, 200, 200, 210);
+    // Tab strip under the title.
+    drawTabStrip(state, comp);
 
-    // Rows 0-5 (under STREAM).
-    for (int i = 0; i < 6 && i < static_cast<int>(state.rows.size()); ++i) {
-        drawRow(state.rows[i], i, rowTop(i), comp);
+    // The active tab's rows only (global row ids firstRow..lastRow-1).
+    const int firstRow = settingsTabFirstRow(tab);
+    const int lastRow = firstRow + settingsTabRowCount(tab);
+    for (int i = firstRow; i < lastRow && i < static_cast<int>(state.rows.size()); ++i) {
+        drawRow(state.rows[i], i, rowTop(i, tab), comp);
     }
 
-    // Section separator lines (between STREAM/CLIENT/HOST).
-    drawSeparators(comp);
-
-    // "CLIENT" section header.
-    const float clientHeaderY = rowTop(6) - sectionHeaderHeight();
-    m_fonts->getHorizontalLayout(ps4::FontRasterizer::FontFace::Bold,
-                                 baselineY, lineHeight);
-    comp.drawText(ps4::FontRasterizer::FontFace::Bold, UiStrings::kClientSection,
-                  contentX, clientHeaderY + baselineY, 200, 200, 210);
-
-    // Rows 6-9 (Presentation Style, Show Quit App Dialog, Check for Updates,
-    // Auto Update Check) under CLIENT.
-    for (int i = 6; i < 10 && i < static_cast<int>(state.rows.size()); ++i) {
-        drawRow(state.rows[i], i, rowTop(i), comp);
-    }
-
-    // "HOST" section header.
-    const float hostHeaderY = rowTop(10) - sectionHeaderHeight();
-    m_fonts->getHorizontalLayout(ps4::FontRasterizer::FontFace::Bold,
-                                 baselineY, lineHeight);
-    comp.drawText(ps4::FontRasterizer::FontFace::Bold, UiStrings::kHostSection,
-                  contentX, hostHeaderY + baselineY, 200, 200, 210);
-
-    // Rows 10-11 (Speakers, Game Optimization) under HOST.
-    for (int i = 10; i < 12 && i < static_cast<int>(state.rows.size()); ++i) {
-        drawRow(state.rows[i], i, rowTop(i), comp);
-    }
-
-    // "GAMEPAD" section header.
-    const float gamepadHeaderY = rowTop(12) - sectionHeaderHeight();
-    m_fonts->getHorizontalLayout(ps4::FontRasterizer::FontFace::Bold,
-                                 baselineY, lineHeight);
-    comp.drawText(ps4::FontRasterizer::FontFace::Bold, UiStrings::kGamepadSection,
-                  contentX, gamepadHeaderY + baselineY, 200, 200, 210);
-
-    // Rows 12-16 (Stick Deadzone, Swap Face Buttons, Gyro Motion, Guide Chord
-    // Mode, Touchpad 2-Finger Guide) under GAMEPAD.
-    for (int i = 12; i < 17 && i < static_cast<int>(state.rows.size()); ++i) {
-        drawRow(state.rows[i], i, rowTop(i), comp);
-    }
+    // --- Legend (input hints) -----------------------------------------------
+    // One small muted line between the last row and the footer.
+    float smallBaselineY = 0.0f, smallLineHeight = 0.0f;
+    m_fonts->getHorizontalLayout(ps4::FontRasterizer::FontFace::RegularSmall,
+                                 smallBaselineY, smallLineHeight);
+    const float rowsBottom =
+        rowTop(firstRow + settingsTabRowCount(tab) - 1, tab) + rowHeight();
+    const float legendY = rowsBottom + footerGap();
+    comp.drawText(ps4::FontRasterizer::FontFace::RegularSmall,
+                  UiStrings::kSettingsTabLegend,
+                  contentX, legendY + smallBaselineY,
+                  UiTheme::kDisabledTextR, UiTheme::kDisabledTextG, UiTheme::kDisabledTextB);
 
     // --- Footer (app name + version) ---------------------------------------
     // Two small lines pinned to the bottom of the panel, using the
     // RegularSmall face.
-    m_fonts->getHorizontalLayout(ps4::FontRasterizer::FontFace::RegularSmall,
-                                 baselineY, lineHeight);
-    const float footerBottom = panelY() + panelH() - margin();
-    const float footerLine1Y = footerBottom - lineHeight * 2.0f;
-    const float footerLine2Y = footerBottom - lineHeight;
+    const float footerBottom = panelY(tab) + panelH(tab) - margin();
+    const float footerLine1Y = footerBottom - smallLineHeight * 2.0f;
+    const float footerLine2Y = footerBottom - smallLineHeight;
     comp.drawText(ps4::FontRasterizer::FontFace::RegularSmall, UiStrings::kAppName,
-                  contentX, footerLine1Y + baselineY,
+                  contentX, footerLine1Y + smallBaselineY,
                   UiTheme::kDisabledTextR, UiTheme::kDisabledTextG, UiTheme::kDisabledTextB);
     comp.drawText(ps4::FontRasterizer::FontFace::RegularSmall, UiStrings::kVersionLabel,
-                  contentX, footerLine2Y + baselineY,
+                  contentX, footerLine2Y + smallBaselineY,
                   UiTheme::kDisabledTextR, UiTheme::kDisabledTextG, UiTheme::kDisabledTextB);
     // Version number, right-aligned on the same line as the version label.
     drawRightAlignedText(comp, *m_fonts, ps4::FontRasterizer::FontFace::RegularSmall,
                          UiStrings::kVersionNumber,
-                         panelX() + panelW() - margin(), footerLine2Y + baselineY,
+                         panelX() + panelW() - margin(), footerLine2Y + smallBaselineY,
                          UiTheme::kDisabledTextR, UiTheme::kDisabledTextG, UiTheme::kDisabledTextB);
 }
 
 // ---------------------------------------------------------------------------
-// Section separator lines
+// Tab strip
 // ---------------------------------------------------------------------------
 
-void SettingsRenderer::drawSeparators(ps4::UiCompositor& comp) {
-    const int px = static_cast<int>(panelX());
-    const int pw = static_cast<int>(panelW());
+void SettingsRenderer::drawTabStrip(const SettingsRenderState& state,
+                                    ps4::UiCompositor& comp) {
+    if (!m_fonts) {
+        return;
+    }
 
-    // Separator between STREAM and CLIENT sections. Placed above the CLIENT
-    // heading (after the spacing gap that follows the STREAM rows), leaving the
-    // same gap between the separator and the heading as the STREAM heading has
-    // from the separator above it. Visual order: rows -> spacing -> separator
-    // -> gap -> heading.
-    const float clientSepY = rowTop(6) - sectionHeaderHeight() - 8.0f;
-    comp.fillRect(px, static_cast<int>(clientSepY), pw, 2,
-                  UiTheme::kSeparatorR, UiTheme::kSeparatorG, UiTheme::kSeparatorB, 255);
+    const int tab = clampSettingsTab(state.selectedTab);
+    const int stripTop = static_cast<int>(panelY(tab) + margin() +
+                                          titleBlockHeight());
+    const int stripW = static_cast<int>(panelW() - margin() * 2.0f);
+    const int slotW = stripW / kSettingsTabCount;
 
-    // Separator between CLIENT and HOST sections. Placed above the HOST
-    // heading, after the spacing gap that follows the CLIENT rows, with the
-    // same gap to the heading as the STREAM heading has.
-    const float hostSepY = rowTop(10) - sectionHeaderHeight() - 8.0f;
-    comp.fillRect(px, static_cast<int>(hostSepY), pw, 2,
-                  UiTheme::kSeparatorR, UiTheme::kSeparatorG, UiTheme::kSeparatorB, 255);
+    // Labels are vertically centered inside the strip (Regular face).
+    float baselineY = 0.0f, lineHeight = 0.0f;
+    m_fonts->getHorizontalLayout(ps4::FontRasterizer::FontFace::Regular,
+                                 baselineY, lineHeight);
+    const float labelBaseline = panelY(tab) + margin() + titleBlockHeight() +
+                                (stripHeight() - lineHeight) * 0.5f +
+                                baselineY;
 
-    // Separator between HOST and GAMEPAD sections.
-    const float gamepadSepY = rowTop(12) - sectionHeaderHeight() - 8.0f;
-    comp.fillRect(px, static_cast<int>(gamepadSepY), pw, 2,
-                  UiTheme::kSeparatorR, UiTheme::kSeparatorG, UiTheme::kSeparatorB, 255);
+    for (int t = 0; t < kSettingsTabCount; ++t) {
+        const int slotX = static_cast<int>(panelX() + margin()) + t * slotW;
+        const bool active = (t == tab);
+        if (active) {
+            // Selection fill across the active slot.
+            comp.fillRect(slotX, stripTop, slotW, static_cast<int>(stripHeight()),
+                          UiTheme::kSelectionR, UiTheme::kSelectionG,
+                          UiTheme::kSelectionB, 255);
+            // Accent underline across the active slot's bottom edge.
+            comp.strokeRect(slotX, stripTop + static_cast<int>(stripHeight()) - 2,
+                            slotW, 2, 2,
+                            UiTheme::kAccentR, UiTheme::kAccentG,
+                            UiTheme::kAccentB, 255);
+        }
+        // Active label in the primary text color; inactive labels dimmed.
+        drawCenteredText(comp, *m_fonts, ps4::FontRasterizer::FontFace::Regular,
+                         kSettingsTabLabels[t],
+                         static_cast<float>(slotX), static_cast<float>(slotW),
+                         labelBaseline,
+                         active ? UiTheme::kTextR : UiTheme::kDisabledTextR,
+                         active ? UiTheme::kTextG : UiTheme::kDisabledTextG,
+                         active ? UiTheme::kTextB : UiTheme::kDisabledTextB);
+    }
 }
 
 // ---------------------------------------------------------------------------

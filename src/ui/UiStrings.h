@@ -169,6 +169,18 @@ constexpr const char* kClientSection = "CLIENT";
 constexpr const char* kHostSection = "HOST";
 /// GAMEPAD (settings section header). Used by the Settings panel.
 constexpr const char* kGamepadSection = "GAMEPAD";
+/// Title-case label for the Stream settings tab (tab strip). Used by the
+/// Settings panel.
+constexpr const char* kTabStream = "Stream";
+/// Title-case label for the Client settings tab (tab strip). Used by the
+/// Settings panel.
+constexpr const char* kTabClient = "Client";
+/// Title-case label for the Host settings tab (tab strip). Used by the
+/// Settings panel.
+constexpr const char* kTabHost = "Host";
+/// Title-case label for the Gamepad settings tab (tab strip). Used by the
+/// Settings panel.
+constexpr const char* kTabGamepad = "Gamepad";
 /// Planned (disabled-row value). Used by the Settings panel.
 constexpr const char* kPlanned = "Planned";
 /// Guide Chord Mode (settings row label). Used by the Settings panel.
@@ -182,7 +194,12 @@ constexpr const char* kAppName = "Moonlight MP for PlayStation 4";
 /// Version label (Settings footer). Used by the Settings panel footer.
 constexpr const char* kVersionLabel = "github.com/mdrv/moonlight-ps4";
 /// Version number (Settings footer). Used by the Settings panel footer.
-constexpr const char* kVersionNumber = "3.44";
+constexpr const char* kVersionNumber = "3.45";
+
+/// Input hints legend for the Settings tab strip (one small muted line
+/// above the footer). Used by the Settings panel.
+constexpr const char* kSettingsTabLegend =
+    "L1/R1 Tabs   Up/Down Move   Left/Right Change   Cross Select   Options Close";
 
 // --- Stream statistics row labels ------------------------------------------
 /// Resolution (statistics row label). Used by the StreamStatistics overlay.

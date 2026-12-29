@@ -139,12 +139,14 @@ struct UiInput {
     bool optionsPressed;
     bool squarePressed;
     bool touchpadPressed;
+    bool l1Pressed;
+    bool r1Pressed;
 
     UiInput()
         : upPressed(false), downPressed(false), leftPressed(false),
           rightPressed(false), acceptPressed(false), backPressed(false),
           trianglePressed(false), optionsPressed(false), squarePressed(false),
-          touchpadPressed(false) {}
+          touchpadPressed(false), l1Pressed(false), r1Pressed(false) {}
 };
 
 // ---------------------------------------------------------------------------
@@ -210,6 +212,10 @@ struct SettingsRowRenderData {
 struct SettingsRenderState {
     std::vector<SettingsRowRenderData> rows;
     int selectedIndex = -1;      ///< Index into `rows` (-1 = none).
+    /// Active settings tab (0..kSettingsTabCount-1, see SettingsRenderer.h).
+    /// Selects which slice of `rows` the renderer draws and the panel page
+    /// geometry.
+    int selectedTab = 0;
     bool crossIsAccept = true;   ///< System Enter Button Assignment.
 };
 

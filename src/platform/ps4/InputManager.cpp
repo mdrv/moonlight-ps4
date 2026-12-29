@@ -1322,6 +1322,16 @@ bool InputManager::isTouchpadJustPressed() const {
                          ORBIS_PAD_BUTTON_TOUCH_PAD);
 }
 
+bool InputManager::isL1JustPressed() const {
+    return isJustPressed(m_impl->currentButtons, m_impl->previousButtons,
+                         ORBIS_PAD_BUTTON_L1);
+}
+
+bool InputManager::isR1JustPressed() const {
+    return isJustPressed(m_impl->currentButtons, m_impl->previousButtons,
+                         ORBIS_PAD_BUTTON_R1);
+}
+
 bool InputManager::isCrossAccept() const {
     return m_impl && m_impl->crossIsAccept;
 }
