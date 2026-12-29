@@ -1072,7 +1072,6 @@ void MoonlightApp::shutdown() {
         m_videoDecoder->shutdown();
     }
     m_streamActive = false;
-    m_exitChordHoldStartUs = 0;
     m_heldDecodedFrame.release();
     m_retiredFrames.clear();
     for (auto& ref : m_streamSlotRefs) {
@@ -1345,97 +1344,49 @@ void MoonlightApp::pollInput() {
         }
     }
 
-    // Stream-exit chord: Options + L3 held for 1 second on Player 1 while a
-    // stream is active. This is the dedicated stream-exit combination. It
-    // stops the stream and returns to the App List. Requiring a 1-second hold
-    // prevents accidental stream teardown when tapping Options to pause while
-    // sprinting with L3. Pinned to controller 0 to match P1-only chords.
-    if (m_streamActive && m_controllerInputStreaming &&
-        m_controllerInputStreaming->isActive() && m_input) {
-        bool chordHeld = false;
-        ps4::ControllerState state;
-        if (m_input->latestControllerState(state, 0)) {
-            // ORBIS_PAD_BUTTON_OPTIONS = 0x00000008, ORBIS_PAD_BUTTON_L3 = 0x00000002.
-            const uint32_t kOptions = 0x00000008u;
-            const uint32_t kL3 = 0x00000002u;
-            if ((state.buttons & kOptions) && (state.buttons & kL3)) {
-                chordHeld = true;
-            }
+    // Shortcut combo capture (Settings overlay): feed the raw held-button
+    // mask to the UI once per frame; UiManager renders progress and commits
+    // on release. UI mode only - while streaming, capture never runs.
+    if (!m_streamActive && m_ui && m_ui->isInitialized() &&
+        m_ui->isCapturingShortcut() && m_input->isInitialized()) {
+        ps4::ControllerState captureState;
+        if (m_input->latestControllerState(captureState, 0)) {
+            m_ui->updateShortcutCapture(captureState.buttons);
         }
-
-        if (chordHeld) {
-            const uint64_t now = static_cast<uint64_t>(sceKernelGetProcessTime());
-            if (m_exitChordHoldStartUs == 0) {
-                m_exitChordHoldStartUs = now;
-            } else if (now - m_exitChordHoldStartUs >= 1000000u) { // 1.0 second hold
-                m_exitChordHoldStartUs = 0;
-                diagPrint("[input] exit chord held 1s — consumed locally (Options+L3)");
-                // Stop controller forwarding first (sends neutral if usable),
-                // then stop the stream connection.
-                m_controllerInputStreaming->stop();
-                if (m_streamSessionManager) {
-                    m_streamSessionManager->stop();
-                }
-
-                // If quit-on-exit is enabled, request a remote application
-                // quit via the existing ApplicationSessionManager quit path.
-                // Local stream teardown does not depend on the remote quit
-                // succeeding; if it fails, the stream still exits locally and
-                // the existing application-session error handling reports it.
-                if (m_settingsManager &&
-                    m_settingsManager->settings().quitAppOnStreamExit) {
-                    diagPrint("[app] quit-on-exit enabled — requesting remote app quit");
-                    handleQuitApplication(m_streamHostId, m_streamAppId);
-                }
-            }
-        } else {
-            m_exitChordHoldStartUs = 0;
-        }
-    } else {
-        m_exitChordHoldStartUs = 0;
     }
 
-    // Statistics-overlay chord: configurable Player 1 chord (default
-    // L1 + R1 + Touchpad click, optionally L3 + R3) toggles the in-stream
-    // statistics overlay live, regardless of the stream_statistics setting.
-    // Instant on chord press; pinned to controller 0 to match P1-only
-    // chords. The chord buttons are still forwarded to the host game (same
-    // as the mouse-assist chord).
-    if (m_streamActive && m_controllerInputStreaming &&
-        m_controllerInputStreaming->isActive() && m_input && m_ui &&
-        m_ui->isInitialized()) {
-        const ml::StreamStatsChord statsChord =
-            m_settingsManager
-                ? m_settingsManager->settings().streamStatsChord
-                : ml::StreamStatsChord::Off;
-        if (statsChord == ml::StreamStatsChord::Off) {
-            m_statsChordPrevHeld = false;
-        } else {
-            bool chordHeld = false;
-            ps4::ControllerState state;
-            if (m_input->latestControllerState(state, 0)) {
-                // Same ORBIS_PAD_BUTTON_* masks as ControllerInputStreaming:
-                // TOUCH_PAD = 0x00100000, L1 = 0x00000400, R1 = 0x00000800,
-                // L3 = 0x00000002, R3 = 0x00000004.
-                constexpr uint32_t kTouchpad = 0x00100000u;
-                constexpr uint32_t kL1 = 0x00000400u;
-                constexpr uint32_t kR1 = 0x00000800u;
-                constexpr uint32_t kL3 = 0x00000002u;
-                constexpr uint32_t kR3 = 0x00000004u;
-                const uint32_t wanted =
-                    (statsChord == ml::StreamStatsChord::L1R1Touchpad)
-                        ? (kL1 | kR1 | kTouchpad)
-                        : (kL3 | kR3);
-                chordHeld = (state.buttons & wanted) == wanted;
+    // Configurable shortcut events raised by the input poller (250 Hz) and
+    // consumed here on the main thread (UiManager lives there). Exit stops
+    // the stream - the 1 s hold, buffering/masking, and passthrough variants
+    // run inside ControllerInputStreaming - and stats toggles the overlay.
+    if (m_controllerInputStreaming) {
+        const uint32_t shortcutEvents =
+            m_controllerInputStreaming->consumeShortcutEvents();
+        if (shortcutEvents & ml::kShortcutEventExit) {
+            diagPrint("[input] exit shortcut held 1s — consumed locally");
+            // Stop controller forwarding first (sends neutral if usable),
+            // then stop the stream connection.
+            m_controllerInputStreaming->stop();
+            if (m_streamSessionManager) {
+                m_streamSessionManager->stop();
             }
-            if (chordHeld && !m_statsChordPrevHeld) {
-                m_ui->toggleStreamStatistics();
-                diagPrint("[input] stats chord — statistics overlay toggled");
+
+            // If quit-on-exit is enabled, request a remote application quit
+            // via the existing ApplicationSessionManager quit path. Local
+            // stream teardown does not depend on the remote quit succeeding;
+            // if it fails, the stream still exits locally and the existing
+            // application-session error handling reports it.
+            if (m_settingsManager &&
+                m_settingsManager->settings().quitAppOnStreamExit) {
+                diagPrint("[app] quit-on-exit enabled — requesting remote app quit");
+                handleQuitApplication(m_streamHostId, m_streamAppId);
             }
-            m_statsChordPrevHeld = chordHeld;
         }
-    } else {
-        m_statsChordPrevHeld = false;
+        if ((shortcutEvents & ml::kShortcutEventStatsToggle) && m_ui &&
+            m_ui->isInitialized()) {
+            m_ui->toggleStreamStatistics();
+            diagPrint("[input] stats shortcut — statistics overlay toggled");
+        }
     }
 }
 
@@ -5591,13 +5542,15 @@ void MoonlightApp::startStreamSession(const ml::StreamSessionDescriptor& session
         const bool gyroMotionEnabled = m_settingsManager ? m_settingsManager->settings().gyroMotionEnabled : true;
         const ml::GuideChordMode guideChordMode = m_settingsManager ? m_settingsManager->settings().guideChordMode : ml::GuideChordMode::Pulse;
         const bool twoFingerGuide = m_settingsManager ? m_settingsManager->settings().twoFingerGuide : false;
+        const ml::ShortcutConfig shortcuts = m_settingsManager ? m_settingsManager->settings().shortcuts : ml::ShortcutConfig();
         m_controllerInputStreaming->start(
             m_streamSessionManager->currentSessionGeneration(),
             false,
             swapFaceButtons,
             gyroMotionEnabled,
             guideChordMode,
-            twoFingerGuide);
+            twoFingerGuide,
+            shortcuts);
     }
 
     diagPrint("[stream] session handoff accepted — LiStartConnection scheduled on worker");
@@ -5716,7 +5669,6 @@ void MoonlightApp::handleStreamSessionUpdate(const ml::StreamSessionUpdate& upda
             // Exit stream presentation mode. Release the held frame BEFORE
             // stopping the decoder so no presentation reads freed memory.
             m_streamActive = false;
-            m_exitChordHoldStartUs = 0;
             const ml::HostId terminatedHostId =
                 (m_streamHostId != 0) ? m_streamHostId : update.hostId;
             const ml::ApplicationId terminatedAppId =
@@ -5794,7 +5746,6 @@ void MoonlightApp::handleStreamSessionUpdate(const ml::StreamSessionUpdate& upda
             // Exit stream presentation mode. Release the held frame BEFORE
             // stopping the decoder so no presentation reads freed memory.
             m_streamActive = false;
-            m_exitChordHoldStartUs = 0;
             const ml::HostId failedHostId =
                 (m_streamHostId != 0) ? m_streamHostId : update.hostId;
             const ml::ApplicationId failedAppId =
@@ -5865,7 +5816,6 @@ void MoonlightApp::handleStreamSessionUpdate(const ml::StreamSessionUpdate& upda
             // Exit stream presentation mode. Release the held frame BEFORE
             // stopping the decoder so no presentation reads freed memory.
             m_streamActive = false;
-            m_exitChordHoldStartUs = 0;
             const ml::HostId stoppedHostId = m_streamHostId;
             m_streamHostId = 0;
             m_streamAppId = 0;
@@ -6187,9 +6137,17 @@ void MoonlightApp::openSettingsOverlay() {
     view.gyroMotionEnabled = s.gyroMotionEnabled;
     view.guideChordModeIndex =
         (s.guideChordMode == ml::GuideChordMode::Hold) ? 1 : 0;
-    view.statsChordIndex =
-        (s.streamStatsChord == ml::StreamStatsChord::Off) ? 0
-        : (s.streamStatsChord == ml::StreamStatsChord::L3R3) ? 2 : 1;
+    // Shortcut combos and passthrough flags copy by identity (no enum
+    // translation; raw ORBIS_PAD_BUTTON_* masks round-trip as-is).
+    const ml::ShortcutConfig& sc = s.shortcuts;
+    view.shortcutMasks[0] = sc.exitMask;
+    view.shortcutMasks[1] = sc.guideMask;
+    view.shortcutMasks[2] = sc.statsMask;
+    view.shortcutMasks[3] = sc.mouseMask;
+    view.shortcutPassthrough[0] = sc.exitPassthrough;
+    view.shortcutPassthrough[1] = sc.guidePassthrough;
+    view.shortcutPassthrough[2] = sc.statsPassthrough;
+    view.shortcutPassthrough[3] = sc.mousePassthrough;
     view.twoFingerGuide = s.twoFingerGuide;
     view.autoUpdateCheck = s.autoUpdateCheck;
     m_ui->setSettingsView(view);
@@ -6240,11 +6198,20 @@ void MoonlightApp::closeSettingsOverlay(const ui::SettingsViewState& edited) {
     s.guideChordMode = (edited.guideChordModeIndex == 1)
                            ? ml::GuideChordMode::Hold
                            : ml::GuideChordMode::Pulse;
-    s.streamStatsChord = (edited.statsChordIndex == 0)
-                             ? ml::StreamStatsChord::Off
-                             : (edited.statsChordIndex == 2)
-                                   ? ml::StreamStatsChord::L3R3
-                                   : ml::StreamStatsChord::L1R1Touchpad;
+    // Shortcut combos and passthrough flags copy by identity (see
+    // openSettingsOverlay). Exit can never be Off: a stream with no exit
+    // combo could not be left.
+    s.shortcuts.exitMask = edited.shortcutMasks[0];
+    s.shortcuts.guideMask = edited.shortcutMasks[1];
+    s.shortcuts.statsMask = edited.shortcutMasks[2];
+    s.shortcuts.mouseMask = edited.shortcutMasks[3];
+    s.shortcuts.exitPassthrough = edited.shortcutPassthrough[0];
+    s.shortcuts.guidePassthrough = edited.shortcutPassthrough[1];
+    s.shortcuts.statsPassthrough = edited.shortcutPassthrough[2];
+    s.shortcuts.mousePassthrough = edited.shortcutPassthrough[3];
+    if (s.shortcuts.exitMask == 0) {
+        s.shortcuts.exitMask = ml::ShortcutConfig().exitMask;
+    }
     s.twoFingerGuide = edited.twoFingerGuide;
     s.autoUpdateCheck = edited.autoUpdateCheck;
     m_settingsManager->setSettings(s);

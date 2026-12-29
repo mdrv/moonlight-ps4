@@ -38,6 +38,7 @@
 
 #include "ControllerInputStreaming.h"
 
+#include "Shortcuts.h"                   // ml::ShortcutConfig, raw ORBIS_PAD_BUTTON_* bits
 #include "platform/ps4/InputManager.h"   // ps4::InputManager, ps4::ControllerState, ps4::KeyboardEvent, ps4::MouseEvent, ps4::KeyAction
 #include "StreamSessionManager.h"        // ml::StreamSessionManager, ml::StreamSessionState
 
@@ -80,7 +81,7 @@ constexpr uint32_t kRefreshIntervalFrames = 60;
 /// a quick Options tap released before the 1-second exit-chord hold).
 constexpr uint64_t kButtonPulseUs = 80000;   // 80 ms
 
-/// Hold duration for Options + L3 stream exit chord (1 second).
+/// Hold duration for the exit shortcut combo (1 second).
 constexpr uint64_t kExitChordHoldUs = 1000000;
 
 /// Moonlight button flags for the PS4 controls we forward.
@@ -101,17 +102,9 @@ constexpr int kFlagBack    = BACK_FLAG;   // 0x0020 (Back/Select)
 constexpr int kFlagSpecial = SPECIAL_FLAG; // 0x0400 (PS/Home/Guide)
 constexpr int kFlagTouchpad = TOUCHPAD_FLAG; // 0x100000 (DS4 Touchpad Button)
 
-// PS4 raw button bits used by the chord logic (ORBIS_PAD_BUTTON_*).
-constexpr uint32_t kRawTouchpad = 0x00100000u; // ORBIS_PAD_BUTTON_TOUCH_PAD
-constexpr uint32_t kRawOptions  = 0x00000008u; // ORBIS_PAD_BUTTON_OPTIONS
-constexpr uint32_t kRawL3       = 0x00000002u; // ORBIS_PAD_BUTTON_L3
-constexpr uint32_t kRawR3       = 0x00000004u; // ORBIS_PAD_BUTTON_R3
-constexpr uint32_t kRawL1       = 0x00000400u; // ORBIS_PAD_BUTTON_L1
-constexpr uint32_t kRawR1       = 0x00000800u; // ORBIS_PAD_BUTTON_R1
-
-// PS4 raw button bits used by mouse emulation (ORBIS_PAD_BUTTON_*).
-constexpr uint32_t kRawCross  = 0x00004000u; // ORBIS_PAD_BUTTON_CROSS
-constexpr uint32_t kRawCircle = 0x00002000u; // ORBIS_PAD_BUTTON_CIRCLE
+// Raw PS4 button bits (ORBIS_PAD_BUTTON_*) live in Shortcuts.h as kBtn*
+// - the single source of truth shared with SettingsManager, MoonlightApp,
+// and the settings UI.
 
 /// Touchpad delta → mouse delta scale factor for controller-assisted mouse
 /// emulation. The touchpad is 1920×942 units; a full-width swipe (~1920 units)
@@ -157,18 +150,19 @@ struct ControllerInputStreaming::Impl {
     bool gyroMotionEnabled = true;    ///< Gyro/accel announcement & reports
     GuideChordMode guideChordMode = GuideChordMode::Pulse; ///< Guide chord behavior
     bool twoFingerGuide = false;      ///< 2-finger touchpad Guide hold (emulation OFF)
+    ShortcutConfig shortcuts;         ///< Shortcut chords + passthrough flags (cached at start())
 
     // --- High-frequency (250 Hz) polling thread -----------------------------
     pthread_t pollerThread;
     bool pollerRunning = false;
     std::atomic<bool> pollerStop{false};
 
-    // --- Guide chord state tracking (L1 + R1 + Options -> PS/Guide) ---------
+    // --- Guide chord state tracking (configurable combo -> PS/Guide) --------
     // Pulse mode sends one 80 ms Guide press per chord. Hold mode keeps Guide
-    // down for as long as the chord is held (host-side tools that chord on a
+    // down for as long as the combo is held (host-side tools that chord on a
     // held PS button, e.g. mdrv-ds, need the held form); it needs no timer
-    // because the flag tracks the physical chord release, then drains like
-    // Pulse so L1/R1/Options stay suppressed until all three are released.
+    // because the flag tracks the physical combo release, then drains like
+    // Pulse so the combo's buttons stay suppressed until all are released.
     struct GuideChordState {
         enum class Phase { Idle, Neutral, Pulse, Hold, Drain };
         Phase phase = Phase::Idle;
@@ -189,13 +183,14 @@ struct ControllerInputStreaming::Impl {
         bool clickWasPressed = false; ///< Click state on the previous frame (rising-edge detect).
     };
 
-    // --- Exit chord state tracking (Options + L3 on P1) ---------------------
-    // L3 is always forwarded so sprinting is never interrupted. When Options
-    // is pressed while L3 is held on P1, Options is buffered during the 1s
-    // hold window; if released before 1s, an 80 ms Options pulse is sent so
-    // tapping Options while sprinting still pauses the game.
+    // --- Exit chord state tracking (configured exit combo on P1) ------------
+    // The configured exit combo is buffered (masked from the host, unless
+    // exitPassthrough is set) during the 1 s hold window; if fully released
+    // before 1 s, an 80 ms pulse of the combo's buttons is sent so a tap
+    // that never meant to exit still reaches the game. The Hold phase is
+    // the passthrough variant: the combo forwards live while the hold runs.
     struct ExitChordState {
-        enum class Phase { Idle, Buffering, Pulse, Drain };
+        enum class Phase { Idle, Buffering, Hold, Pulse, Drain };
         Phase phase = Phase::Idle;
         uint64_t holdStartUs = 0;
         uint64_t pulseReleaseUs = 0;
@@ -262,7 +257,7 @@ struct ControllerInputStreaming::Impl {
 
     // --- Controller-assisted mouse emulation state ---------------------------
     // Whether mouse emulation is enabled for the current session. Starts OFF
-    // at start() and can be toggled in-stream via Options + TouchPad Click.
+    // at start() and can be toggled in-stream via the configured mouse shortcut.
     bool mouseEmulationEnabled = false;
 
     // Multi-touch gesture state machine
@@ -286,66 +281,145 @@ struct ControllerInputStreaming::Impl {
 
     // Legacy / Cross-Circle held state for mouse buttons
     uint32_t heldEmulatedMouseButtons = 0;
-    // Whether the mouse-assist toggle chord (Options + TouchPad Click) was
+    // Whether the configured mouse-toggle and stats-toggle combos were
     // held on the previous frame, for rising-edge toggle detection.
     bool prevMouseAssistChordHeld = false;
+    bool prevStatsChordHeld = false;
+
+    // Shortcut action requests raised by the 250 Hz poller thread and
+    // consumed by MoonlightApp on the main thread (kShortcutEventExit,
+    // kShortcutEventStatsToggle).
+    std::atomic<uint32_t> pendingShortcutEvents{0};
+
+    // --- Shortcut configuration helpers --------------------------------------
+
+    // Maps a raw ORBIS_PAD_BUTTON_* mask to the corresponding host button
+    // flags (the subset the engine forwards digitally). L2/R2 have no
+    // digital host flag (only the analog trigger bytes reach the host), so
+    // those bits map to nothing here; their suppression is handled by
+    // zeroing the trigger bytes in pollAndStreamControllers. A masked
+    // touchpad click also clears Back, since the click would otherwise
+    // surface as Back or Touchpad depending on the touch side.
+    static int rawMaskToHostFlags(uint32_t mask) {
+        int flags = 0;
+        if (mask & kBtnCross)    flags |= kFlagCross;
+        if (mask & kBtnCircle)   flags |= kFlagCircle;
+        if (mask & kBtnSquare)   flags |= kFlagSquare;
+        if (mask & kBtnTriangle) flags |= kFlagTriangle;
+        if (mask & kBtnUp)       flags |= kFlagUp;
+        if (mask & kBtnDown)     flags |= kFlagDown;
+        if (mask & kBtnLeft)     flags |= kFlagLeft;
+        if (mask & kBtnRight)    flags |= kFlagRight;
+        if (mask & kBtnL1)       flags |= kFlagL1;
+        if (mask & kBtnR1)       flags |= kFlagR1;
+        if (mask & kBtnL3)       flags |= kFlagL3;
+        if (mask & kBtnR3)       flags |= kFlagR3;
+        if (mask & kBtnOptions)  flags |= kFlagOptions;
+        if (mask & kBtnTouchpad) flags |= kFlagBack | kFlagTouchpad;
+        return flags;
+    }
+
+    // Which shortcut (if any) owns this frame's buttons on P1: the longest
+    // fully-held combo wins; ties resolve in the order Mouse, Guide, Exit,
+    // Stats (preserving the historical precedence of the fixed chords).
+    // Returns -1 when no combo fully matches, or a Shortcut value.
+    static int shortcutWinner(uint32_t buttons, const ShortcutConfig& sc) {
+        // Array order is the tiebreak: Mouse, Guide, Exit, Stats.
+        const uint32_t masks[kShortcutCount] = {
+            sc.mouseMask, sc.guideMask, sc.exitMask, sc.statsMask
+        };
+        const int actions[kShortcutCount] = {
+            static_cast<int>(Shortcut::Mouse),
+            static_cast<int>(Shortcut::Guide),
+            static_cast<int>(Shortcut::Exit),
+            static_cast<int>(Shortcut::Stats)
+        };
+        int winner = -1;
+        int winnerLen = 0;
+        for (int i = 0; i < kShortcutCount; ++i) {
+            if (masks[i] == 0 || (buttons & masks[i]) != masks[i]) {
+                continue;
+            }
+            const int len = shortcutButtonCount(masks[i]);
+            if (len > winnerLen) {
+                winnerLen = len;
+                winner = actions[i];
+            }
+        }
+        return winner;
+    }
 
     // --- Helper: build the Moonlight button mask from a ControllerState -----
     //
-    // Chord recognition happens here, before the outgoing host button mask is
-    // finalized, so the change-only send and periodic-refresh logic operate on
-    // the host-visible state automatically.
+    // Shortcut recognition happens here, before the outgoing host button mask
+    // is finalized, so the change-only send and periodic-refresh logic
+    // operate on the host-visible state automatically.
     //
-    // Precedence:
-    //   1. Options + L3             → local stream exit (handled by MoonlightApp).
-    //                                 Suppress Options and L3 from the host.
-    //   2. Options + TouchPad Click → local mouse-assist toggle (handled in update()).
-    //                                 Suppress Options and the touchpad click.
-    //   3. L1 + R1 + Options        → Guide chord filter (Pulse mode: 80ms PS/Guide
-    //                                 pulse; Hold mode: PS/Guide held while the chord
-    //                                 is held; suppresses L1, R1, and Options until
-    //                                 all released).
-    //   4. Touchpad 2-finger click  → Guide modifier (twoFingerGuide setting, mouse
-    //                                 emulation OFF): holds PS/Guide while the click
-    //                                 and both touch points stay down, and claims the
-    //                                 click (no Back/Touchpad forwarding) until it is
-    //                                 released.
-    //   5. Options                  → Host Options/Start (PLAY_FLAG).
-    //   6. Touchpad Click           → Host Touchpad / Back / Select (BACK_FLAG).
-    //   7. Otherwise                → normal standalone button mapping.
+    // Shortcut precedence (the four configurable combos):
+    //   1. The longest fully-held combo owns the frame (shortcutWinner);
+    //      losing combos behave as plain game inputs for that frame.
+    //   2. Exit  -> a 1 s hold requests a stream exit via `events`; its
+    //               buttons are masked while buffering/draining unless
+    //               exitPassthrough; a full early release replays them as
+    //               one 80 ms pulse.
+    //   3. Guide -> synthesizes PS/Guide (SPECIAL_FLAG) per GuideChordMode
+    //               (80 ms pulse, or held while the combo is held); masks
+    //               its buttons until all are released unless
+    //               guidePassthrough.
+    //   4. Stats -> a rising edge requests an overlay toggle via `events`;
+    //               masks its buttons while held unless statsPassthrough.
+    //   5. Mouse -> a rising edge toggles mouse emulation (handled by the
+    //               poller); masks its buttons while held unless
+    //               mousePassthrough.
     //
-    // The Guide chord (3) and the two-finger touchpad modifier (4) are
-    // independent hold sources for SPECIAL_FLAG: either one keeps it down, and
-    // it releases only when both are gone.
+    // The Guide chord and the two-finger touchpad modifier are independent
+    // hold sources for SPECIAL_FLAG: either one keeps it down, and it
+    // releases only when both are gone.
     //
     // When `mouseEmulationActive` is true, Cross and Circle are consumed as
     // mouse buttons (emitted by processMouseEmulation) and are NOT forwarded
     // as controller A/B buttons.
     //
-    // Only the chord's own components are consumed; unrelated
+    // Only a shortcut's own components are consumed; unrelated
     // concurrently-held buttons continue to pass through normally.
+    //
+    // `suppressedRaw` receives the raw button bits masked this frame; the
+    // caller zeroes the corresponding analog trigger bytes (L2/R2).
     static int buildButtonFlags(const ps4::ControllerState& s,
                                 bool isPrimaryController,
                                 bool mouseEmulationActive,
                                 bool swapFace,
                                 GuideChordMode guideChordMode,
                                 bool twoFingerGuideEnabled,
+                                const ShortcutConfig& sc,
                                 GuideChordState& guide,
                                 ExitChordState& exitState,
-                                TouchGuideState& touchGuide) {
+                                TouchGuideState& touchGuide,
+                                std::atomic<uint32_t>& events,
+                                uint32_t& suppressedRaw) {
         const uint32_t b = s.buttons;
         const uint64_t now = static_cast<uint64_t>(sceKernelGetProcessTime());
 
-        const bool touchpadPressed = (b & kRawTouchpad) != 0;
-        const bool optionsPressed  = (b & kRawOptions) != 0;
-        const bool l3Pressed       = (b & kRawL3) != 0;
-        const bool l1Pressed       = (b & kRawL1) != 0;
-        const bool r1Pressed       = (b & kRawR1) != 0;
+        const bool touchpadPressed = (b & kBtnTouchpad) != 0;
+        const bool optionsPressed  = (b & kBtnOptions) != 0;
+        const bool l3Pressed       = (b & kBtnL3) != 0;
+        const bool l1Pressed       = (b & kBtnL1) != 0;
+        const bool r1Pressed       = (b & kBtnR1) != 0;
 
-        // Exit chord (Options + L3) and Mouse-assist toggle chord (Options +
-        // TouchPad Click) are P1-only chords.
-        const bool exitChordHeld = isPrimaryController && optionsPressed && l3Pressed;
-        const bool mouseAssistChord = isPrimaryController && optionsPressed && touchpadPressed;
+        // Which configured shortcut owns this frame's buttons (P1 only).
+        // Losing combos behave as plain game inputs for this frame.
+        const int shortcut = isPrimaryController
+            ? shortcutWinner(b, sc)
+            : -1;
+        const bool exitActive  = shortcut == static_cast<int>(Shortcut::Exit);
+        const bool guideActive = shortcut == static_cast<int>(Shortcut::Guide);
+        const bool statsActive = shortcut == static_cast<int>(Shortcut::Stats);
+        const bool mouseActive = shortcut == static_cast<int>(Shortcut::Mouse);
+        // The two-finger Guide modifier never claims a click while Options is
+        // held; the same protection applies to a Guide combo that does not
+        // itself contain the touchpad button.
+        const bool guideWantsTouchpad = (sc.guideMask & kBtnTouchpad) != 0;
+        const bool exitPassthrough = sc.exitPassthrough;
 
         int flags = 0;
         // Cross/Circle are consumed as mouse buttons when mouse emulation is
@@ -353,65 +427,86 @@ struct ControllerInputStreaming::Impl {
         if (!mouseEmulationActive) {
             int flagA = swapFace ? kFlagCircle : kFlagCross;
             int flagB = swapFace ? kFlagCross : kFlagCircle;
-            if (b & 0x00004000u) flags |= flagA;      // ORBIS_PAD_BUTTON_CROSS
-            if (b & 0x00002000u) flags |= flagB;      // ORBIS_PAD_BUTTON_CIRCLE
+            if (b & kBtnCross) flags |= flagA;
+            if (b & kBtnCircle) flags |= flagB;
         }
-        if (b & 0x00008000u) flags |= kFlagSquare;     // ORBIS_PAD_BUTTON_SQUARE
-        if (b & 0x00001000u) flags |= kFlagTriangle;   // ORBIS_PAD_BUTTON_TRIANGLE
-        if (b & 0x00000010u) flags |= kFlagUp;         // ORBIS_PAD_BUTTON_UP
-        if (b & 0x00000040u) flags |= kFlagDown;       // ORBIS_PAD_BUTTON_DOWN
-        if (b & 0x00000080u) flags |= kFlagLeft;       // ORBIS_PAD_BUTTON_LEFT
-        if (b & 0x00000020u) flags |= kFlagRight;      // ORBIS_PAD_BUTTON_RIGHT
+        if (b & kBtnSquare)   flags |= kFlagSquare;
+        if (b & kBtnTriangle) flags |= kFlagTriangle;
+        if (b & kBtnUp)       flags |= kFlagUp;
+        if (b & kBtnDown)     flags |= kFlagDown;
+        if (b & kBtnLeft)     flags |= kFlagLeft;
+        if (b & kBtnRight)    flags |= kFlagRight;
 
-        if (l1Pressed) flags |= kFlagL1;               // ORBIS_PAD_BUTTON_L1 → LB
-        if (r1Pressed) flags |= kFlagR1;               // ORBIS_PAD_BUTTON_R1 → RB
+        if (l1Pressed) flags |= kFlagL1;               // ORBIS_PAD_BUTTON_L1 -> LB
+        if (r1Pressed) flags |= kFlagR1;               // ORBIS_PAD_BUTTON_R1 -> RB
 
         // Exit-chord state machine for P1:
-        // L3 is always passed through so sprinting with L3 is not broken.
-        // When Options+L3 are pressed together on P1, buffer Options during the
-        // 1s exit hold window. If Options is released before 1s, emit an 80 ms
-        // Options pulse so tapping Options while sprinting still reaches the host.
-        bool suppressOptionsForExit = false;
-        bool pulseOptionsForExit = false;
-        if (isPrimaryController) {
+        // The configured exit combo is held for 1 s to stop the stream; the
+        // request is raised via `events` and consumed by MoonlightApp on the
+        // main thread. Unless exitPassthrough is set, the combo's buttons are
+        // masked while buffering/draining; a full release before 1 s replays
+        // them as one 80 ms pulse so a tap that never meant to exit still
+        // reaches the game (digital flags only - analog trigger bytes are not
+        // replayed). With exitPassthrough, the Hold phase forwards the combo
+        // live while the hold runs.
+        bool suppressForExit = false;
+        bool pulseForExit = false;
+        if (exitActive) {
             switch (exitState.phase) {
             case ExitChordState::Phase::Idle:
-                if (exitChordHeld && !mouseAssistChord && !(l1Pressed && r1Pressed)) {
+                exitState.holdStartUs = now;
+                if (exitPassthrough) {
+                    exitState.phase = ExitChordState::Phase::Hold;
+                } else {
                     exitState.phase = ExitChordState::Phase::Buffering;
-                    exitState.holdStartUs = now;
-                    suppressOptionsForExit = true;
+                    suppressForExit = true;
+                }
+                break;
+            case ExitChordState::Phase::Hold:
+                if ((b & sc.exitMask) != sc.exitMask) {
+                    // The combo released before 1 s: buttons were forwarded
+                    // live the whole time, so just drop back to Idle.
+                    exitState.phase = ExitChordState::Phase::Idle;
+                } else if (now - exitState.holdStartUs >= kExitChordHoldUs) {
+                    exitState.phase = ExitChordState::Phase::Drain;
+                    events.fetch_or(kShortcutEventExit);
                 }
                 break;
             case ExitChordState::Phase::Buffering:
-                if (exitChordHeld) {
-                    suppressOptionsForExit = true;
-                    if (now - exitState.holdStartUs >= kExitChordHoldUs) {
-                        exitState.phase = ExitChordState::Phase::Drain;
-                    }
-                } else if (!optionsPressed) {
-                    // Options was released before the 1s exit threshold: replay
-                    // the buffered Options tap to the host as an 80 ms pulse.
+                suppressForExit = true;
+                if (now - exitState.holdStartUs >= kExitChordHoldUs) {
+                    exitState.phase = ExitChordState::Phase::Drain;
+                    events.fetch_or(kShortcutEventExit);
+                } else if ((b & sc.exitMask) == 0) {
+                    // The whole combo released before the 1 s threshold:
+                    // replay the buffered tap to the host as one 80 ms pulse.
                     exitState.phase = ExitChordState::Phase::Pulse;
                     exitState.pulseReleaseUs = now + kButtonPulseUs;
-                    pulseOptionsForExit = true;
-                } else {
-                    // L3 was released while Options is still held: let Options
-                    // pass through normally.
+                    pulseForExit = true;
+                    suppressForExit = false;
+                } else if ((b & sc.exitMask) != sc.exitMask) {
+                    // Partial release (a button the shortcut does not need,
+                    // e.g. L3 sprint, dropped out): end the buffering and let
+                    // whatever is still held forward live.
                     exitState.phase = ExitChordState::Phase::Idle;
+                    suppressForExit = false;
                 }
                 break;
             case ExitChordState::Phase::Pulse:
                 if (now < exitState.pulseReleaseUs) {
-                    pulseOptionsForExit = true;
+                    pulseForExit = true;
                 } else {
                     exitState.phase = ExitChordState::Phase::Idle;
                 }
                 break;
             case ExitChordState::Phase::Drain:
             default:
-                suppressOptionsForExit = true;
-                if (!optionsPressed && !l3Pressed) {
+                if (!exitPassthrough) {
+                    suppressForExit = true;
+                }
+                if ((b & sc.exitMask) == 0) {
                     exitState.phase = ExitChordState::Phase::Idle;
+                    suppressForExit = false;
                 }
                 break;
             }
@@ -439,9 +534,10 @@ struct ControllerInputStreaming::Impl {
         }
         touchGuide.clickWasPressed = touchpadPressed;
 
-        // Options maps directly to Host Options / Start (PLAY_FLAG).
-        if ((optionsPressed && !suppressOptionsForExit && !mouseAssistChord) ||
-            pulseOptionsForExit) {
+        // Options maps directly to Host Options / Start (PLAY_FLAG): live
+        // forward while the exit machine is not buffering it, or replayed by
+        // the exit pulse when buffering swallowed the tap.
+        if ((optionsPressed && !suppressForExit) || pulseForExit) {
             flags |= kFlagOptions;
         }
 
@@ -451,8 +547,7 @@ struct ControllerInputStreaming::Impl {
         // If clicked on right half (touchX >= 960) or no touch -> DS4 Touchpad Button (TOUCHPAD_FLAG).
         // A click claimed by the two-finger Guide modifier is never forwarded
         // (the claim holds until the physical click is released).
-        if (touchpadPressed && !mouseAssistChord && !mouseEmulationActive &&
-            !touchGuide.claimed) {
+        if (touchpadPressed && !mouseEmulationActive && !touchGuide.claimed) {
             if (s.touchActive && s.touchX < kTouchpadXMidpoint) {
                 flags |= kFlagBack;
             } else {
@@ -460,32 +555,30 @@ struct ControllerInputStreaming::Impl {
             }
         }
 
-        // L3 always passes through so sprinting is uninterrupted.
+        // L3 and R3 pass through normally (a shortcut that owns the frame
+        // masks its own buttons in the unified pass below).
         if (l3Pressed) {
             flags |= kFlagL3;
         }
-
-        // R3 passes through normally.
-        if (b & kRawR3) {
+        if (b & kBtnR3) {
             flags |= kFlagR3;
         }
 
-        // Guide Chord Filter: L1 + R1 + Options -> PS / Guide button (SPECIAL_FLAG).
-        // Pulse mode (the default) sends one 80 ms Guide press; Hold mode keeps
-        // Guide down for as long as the chord is held, which host-side tools
-        // that chord on a held PS button (e.g. mdrv-ds) need. Both modes
-        // suppress L1, R1, and Options until all three chord buttons are fully
-        // released, and do not start while the touchpad is clicked (the click
-        // already belongs to another chord).
-        const int kChordMask = kFlagL1 | kFlagR1 | kFlagOptions;
-        const bool chordHeld = l1Pressed && r1Pressed && optionsPressed;
+        // Guide Chord Filter: the configured guide combo synthesizes the
+        // PS / Guide button (SPECIAL_FLAG). Pulse mode (the default) sends
+        // one 80 ms Guide press; Hold mode keeps Guide down for as long as
+        // the combo is held, which host-side tools that chord on a held PS
+        // button (e.g. mdrv-ds) need. Both modes mask the combo's buttons
+        // until all of them are fully released (unless guidePassthrough),
+        // and do not start while a click the Guide does not own is pressed.
+        const bool chordHeld = guideActive;
 
         bool suppressChordButtons = false;
         bool guideDown = touchGuideHeld;
 
         switch (guide.phase) {
         case GuideChordState::Phase::Idle:
-            if (chordHeld && !touchpadPressed && !exitChordHeld && !mouseAssistChord) {
+            if (chordHeld && (guideWantsTouchpad || !touchpadPressed)) {
                 // Release previously forwarded buttons before pressing Guide.
                 guide.phase = GuideChordState::Phase::Neutral;
                 suppressChordButtons = true;
@@ -517,8 +610,8 @@ struct ControllerInputStreaming::Impl {
             if (chordHeld) {
                 guideDown = true;
             } else {
-                // A chord button was released: drop Guide and drain so L1, R1,
-                // and Options stay suppressed until all three are released.
+                // A combo button was released: drop Guide and drain so the
+                // combo stays masked until all of its buttons are released.
                 guide.phase = GuideChordState::Phase::Drain;
             }
             break;
@@ -526,15 +619,42 @@ struct ControllerInputStreaming::Impl {
         case GuideChordState::Phase::Drain:
         default:
             suppressChordButtons = true;
-            if (!l1Pressed && !r1Pressed && !optionsPressed) {
+            if ((b & sc.guideMask) == 0) {
                 guide.phase = GuideChordState::Phase::Idle;
             }
             break;
         }
 
-        if (suppressChordButtons) {
-            flags &= ~kChordMask;
+        // Unified shortcut masking: each shortcut that owns the frame (or is
+        // in a buffering/drain window, for exit) clears its buttons from the
+        // outgoing host mask unless that shortcut is set to passthrough, and
+        // records them in suppressedRaw so the caller can zero the analog
+        // trigger bytes for masked L2/R2.
+        if (!sc.guidePassthrough && suppressChordButtons) {
+            suppressedRaw |= sc.guideMask;
+            flags &= ~rawMaskToHostFlags(sc.guideMask);
         }
+        if (!sc.statsPassthrough && statsActive) {
+            suppressedRaw |= sc.statsMask;
+            flags &= ~rawMaskToHostFlags(sc.statsMask);
+        }
+        if (!sc.mousePassthrough && mouseActive) {
+            suppressedRaw |= sc.mouseMask;
+            flags &= ~rawMaskToHostFlags(sc.mouseMask);
+        }
+        if (suppressForExit) {
+            suppressedRaw |= sc.exitMask;
+            flags &= ~rawMaskToHostFlags(sc.exitMask);
+        }
+
+        // Replay of an exit combo fully released before the 1 s threshold:
+        // forward the combo's digital buttons as one short pulse (applied
+        // after masking, so the pulse wins; analog triggers are not
+        // replayed).
+        if (pulseForExit) {
+            flags |= rawMaskToHostFlags(sc.exitMask);
+        }
+
         if (guideDown) {
             flags |= kFlagSpecial;
         }
@@ -701,10 +821,10 @@ struct ControllerInputStreaming::Impl {
     // --- Helper: release all held emulated mouse buttons -------------------
     void releaseEmulatedMouseButtons() {
         if (inputReady) {
-            if (heldEmulatedMouseButtons & kRawCross) {
+            if (heldEmulatedMouseButtons & kBtnCross) {
                 LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
             }
-            if (heldEmulatedMouseButtons & kRawCircle) {
+            if (heldEmulatedMouseButtons & kBtnCircle) {
                 LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
             }
             if (touchLeftClickHeld) {
@@ -771,7 +891,7 @@ struct ControllerInputStreaming::Impl {
             return;
         }
 
-        const bool physicalClick = (s.buttons & kRawTouchpad) != 0;
+        const bool physicalClick = (s.buttons & kBtnTouchpad) != 0;
         const int fingers = s.touchFingers > 2 ? 2 : s.touchFingers;
 
         int seen[2] = {0, 0};
@@ -941,26 +1061,26 @@ struct ControllerInputStreaming::Impl {
         }
 
         // --- Cross/Circle auxiliary buttons (optional) ---------------------
-        const bool crossPressed = (s.buttons & kRawCross) != 0;
-        const bool circlePressed = (s.buttons & kRawCircle) != 0;
+        const bool crossPressed = (s.buttons & kBtnCross) != 0;
+        const bool circlePressed = (s.buttons & kBtnCircle) != 0;
 
-        const bool crossHeld = (heldEmulatedMouseButtons & kRawCross) != 0;
-        const bool circleHeld = (heldEmulatedMouseButtons & kRawCircle) != 0;
+        const bool crossHeld = (heldEmulatedMouseButtons & kBtnCross) != 0;
+        const bool circleHeld = (heldEmulatedMouseButtons & kBtnCircle) != 0;
 
         if (crossPressed && !crossHeld) {
             LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
-            heldEmulatedMouseButtons |= kRawCross;
+            heldEmulatedMouseButtons |= kBtnCross;
         } else if (!crossPressed && crossHeld) {
             LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-            heldEmulatedMouseButtons &= ~kRawCross;
+            heldEmulatedMouseButtons &= ~kBtnCross;
         }
 
         if (circlePressed && !circleHeld) {
             LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
-            heldEmulatedMouseButtons |= kRawCircle;
+            heldEmulatedMouseButtons |= kBtnCircle;
         } else if (!circlePressed && circleHeld) {
             LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-            heldEmulatedMouseButtons &= ~kRawCircle;
+            heldEmulatedMouseButtons &= ~kBtnCircle;
         }
     }
 
@@ -974,11 +1094,14 @@ struct ControllerInputStreaming::Impl {
         ps4::ControllerState state0;
         bool state0Valid = inputManager->latestControllerState(state0, 0);
 
-        // Options + TouchPad Click on P1 toggles mouse assist
+        // Configured mouse-toggle and stats-toggle combos on P1. Both fire on
+        // the rising edge of "the combo owns the frame" (longest-match
+        // policy); mouse toggles emulation here in the poller, stats raises
+        // an event for MoonlightApp's main thread.
         if (state0Valid) {
-            const bool chordHeld =
-                (state0.buttons & kRawOptions) && (state0.buttons & kRawTouchpad);
-            if (chordHeld && !prevMouseAssistChordHeld) {
+            const int winner = shortcutWinner(state0.buttons, shortcuts);
+            const bool mouseHeld = winner == static_cast<int>(Shortcut::Mouse);
+            if (mouseHeld && !prevMouseAssistChordHeld) {
                 mouseEmulationEnabled = !mouseEmulationEnabled;
                 if (!mouseEmulationEnabled) {
                     releaseEmulatedMouseButtons();
@@ -989,7 +1112,13 @@ struct ControllerInputStreaming::Impl {
                          mouseEmulationEnabled ? "ON" : "OFF");
                 cisDiagPrint(buf);
             }
-            prevMouseAssistChordHeld = chordHeld;
+            prevMouseAssistChordHeld = mouseHeld;
+
+            const bool statsHeld = winner == static_cast<int>(Shortcut::Stats);
+            if (statsHeld && !prevStatsChordHeld) {
+                pendingShortcutEvents.fetch_or(kShortcutEventStatsToggle);
+            }
+            prevStatsChordHeld = statsHeld;
         }
 
         // Process all controller slots
@@ -1066,10 +1195,12 @@ struct ControllerInputStreaming::Impl {
             const bool isPrimary = (i == 0);
             const bool mouseEmulationActive = isPrimary && mouseEmulationEnabled;
 
+            uint32_t suppressedRaw = 0;
             const int flags = Impl::buildButtonFlags(
                 state, isPrimary, mouseEmulationActive, swapFaceButtons,
-                guideChordMode, twoFingerGuide,
-                track.guideChord, track.exitChord, track.touchGuide);
+                guideChordMode, twoFingerGuide, shortcuts,
+                track.guideChord, track.exitChord, track.touchGuide,
+                pendingShortcutEvents, suppressedRaw);
 
             bool changed = !track.havePreviousState || isNewConnection ||
                            (flags != track.lastSentFlags);
@@ -1135,6 +1266,14 @@ struct ControllerInputStreaming::Impl {
                     outState.leftStickX = outState.leftStickY = 0;
                     outState.rightStickX = outState.rightStickY = 0;
                     outState.leftTrigger = outState.rightTrigger = 0;
+                }
+                // Masked L2/R2: no digital host flag exists, so the analog
+                // trigger bytes are zeroed instead.
+                if (suppressedRaw & kBtnL2) {
+                    outState.leftTrigger = 0;
+                }
+                if (suppressedRaw & kBtnR2) {
+                    outState.rightTrigger = 0;
                 }
                 sendMultiState(static_cast<short>(i), currentMask, outState, flags);
                 track.previousState = state;
@@ -1270,7 +1409,8 @@ void ControllerInputStreaming::start(uint32_t sessionGeneration,
                                      bool swapFaceButtons,
                                      bool gyroMotionEnabled,
                                      GuideChordMode guideChordMode,
-                                     bool twoFingerGuide) {
+                                     bool twoFingerGuide,
+                                     const ShortcutConfig& shortcuts) {
     if (!m_impl->initialized) {
         return;
     }
@@ -1283,6 +1423,7 @@ void ControllerInputStreaming::start(uint32_t sessionGeneration,
     m_impl->gyroMotionEnabled = gyroMotionEnabled;
     m_impl->guideChordMode = guideChordMode;
     m_impl->twoFingerGuide = twoFingerGuide;
+    m_impl->shortcuts = shortcuts;
     m_impl->resetControllers();
     m_impl->heldMouseButtons = 0;
     for (int i = 0; i < 256; ++i) {
@@ -1291,6 +1432,8 @@ void ControllerInputStreaming::start(uint32_t sessionGeneration,
     m_impl->mouseEmulationEnabled = mouseEmulationEnabled;
     m_impl->heldEmulatedMouseButtons = 0;
     m_impl->prevMouseAssistChordHeld = false;
+    m_impl->prevStatsChordHeld = false;
+    m_impl->pendingShortcutEvents.store(0);
     m_impl->touchMode = Impl::TouchMode::None;
     m_impl->trackedFingerIds[0] = m_impl->trackedFingerIds[1] = 0;
     m_impl->accPointerX = m_impl->accPointerY = 0.0f;
@@ -1368,8 +1511,14 @@ void ControllerInputStreaming::stop() {
     m_impl->mouseEmulationEnabled = false;
     m_impl->heldEmulatedMouseButtons = 0;
     m_impl->prevMouseAssistChordHeld = false;
+    m_impl->prevStatsChordHeld = false;
+    m_impl->pendingShortcutEvents.store(0);
 
     cisDiagPrint("[input] controller streaming stopped");
+}
+
+uint32_t ControllerInputStreaming::consumeShortcutEvents() {
+    return m_impl->pendingShortcutEvents.exchange(0);
 }
 
 // ---------------------------------------------------------------------------

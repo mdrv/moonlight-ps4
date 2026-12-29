@@ -26,7 +26,8 @@
 //   - Empty-list safety.
 //   - CPU render snapshot generation for the dedicated renderers.
 //
-// This translation unit contains no OpenOrbis SDK calls.
+// This translation unit contains no OpenOrbis SDK calls, with one deliberate
+// exception: sceKernelGetProcessTime (shortcut combo capture timing).
 // Rendering is owned entirely by the dedicated CPU renderers, the
 // UiCompositor, and the UiBlitter.
 // ===============================================================================
@@ -42,6 +43,8 @@
 #include <cstdlib>   // strtoul
 #include <utility>   // std::move
 
+#include <orbis/libkernel.h>   // sceKernelGetProcessTime
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -51,6 +54,19 @@ static constexpr float kBootDurationSeconds = 2.0f;
 
 /// Stream exit hint duration (milliseconds).
 static constexpr uint64_t kStreamExitHintDurationMs = 3000;
+
+/// Idle time (microseconds) with no button change before an in-progress
+/// shortcut combo capture cancels itself.
+static constexpr uint64_t kShortcutCaptureIdleCancelUs = 5000000;
+
+/// Time (microseconds) an inline shortcut capture error lingers on its row.
+static constexpr uint64_t kShortcutCaptureErrorLingerUs = 3000000;
+
+/// Display names of the configurable shortcuts, indexed by ml::Shortcut
+/// (used by shortcut capture errors and row rendering).
+static const char* kShortcutActionNames[ml::kShortcutCount] = {
+    "Exit", "Guide", "Stats", "Mouse"
+};
 
 // ---------------------------------------------------------------------------
 // Diagnostics helper (minimal; consistent with the Application Shell)
@@ -293,7 +309,7 @@ struct UiManager::Impl {
 
     // --- Settings overlay state ---------------------------------------------
     bool settingsOverlayOpen = false;   ///< Whether the Settings overlay is open.
-    int  settingsSelectedRow = 0;       ///< Selected settings row (global id 0..16).
+    int  settingsSelectedRow = 0;       ///< Selected settings row (global id 0..24).
     int  settingsSelectedTab = 0;       ///< Active settings tab (0..kSettingsTabCount-1).
     SettingsViewState settingsView;     ///< Editable working copy.
     /// Whether a bitrate ImeDialog (numpad) entry is in progress for the
@@ -307,6 +323,20 @@ struct UiManager::Impl {
     /// When false, the Codec option cycles only Auto/AVC and never offers
     /// HEVC. Pushed from MoonlightApp via setHevcAvailable().
     bool hevcAvailable = false;
+
+    // --- Shortcut combo capture (Settings overlay) --------------------------
+    // MoonlightApp feeds raw held-button masks per frame; UiManager renders
+    // progress, validates, and commits into settingsView. UiManager never
+    // touches the pad itself.
+    bool shortcutCaptureActive = false;
+    int  shortcutCaptureAction = -1;      ///< ml::Shortcut index being captured.
+    uint32_t shortcutCaptureHeld = 0;     ///< Raw buttons currently held.
+    uint64_t shortcutCaptureLastActivityUs = 0;
+    bool shortcutCaptureErrorValid = false;
+    char shortcutCaptureError[64] = {0};  ///< Shown inline in the row value.
+    /// Error lingers after capture ends; shortcutCaptureAction stays set to
+    /// the captured action so the message renders on that action's row.
+    uint64_t shortcutCaptureErrorUntilUs = 0;
 
     // --- Help screen state --------------------------------------------------
     /// Whether the Help screen is currently open.
@@ -397,6 +427,19 @@ struct UiManager::Impl {
     /// rows are simple toggles (direction is irrelevant). Used by both the
     /// Left/Right input and the Accept input (which always steps forward).
     void cycleSettingsRow(int rowIndex, int direction);
+
+    /// Begin shortcut combo capture (Settings overlay) for the given
+    /// ml::Shortcut index (0..ml::kShortcutCount-1). Re-entering while
+    /// already capturing restarts the capture for the new action.
+    void beginShortcutCapture(int action);
+
+    /// Feed the raw ORBIS_PAD_BUTTON_* mask currently held (any frame while
+    /// capture is active). See UiManager::updateShortcutCapture for the
+    /// commit / error / idle-cancel semantics.
+    void updateShortcutCapture(uint32_t heldButtons);
+
+    /// Reset any shortcut combo capture state (fresh Settings open).
+    void resetShortcutCapture();
 };
 
 // ---------------------------------------------------------------------------
@@ -1416,11 +1459,63 @@ bool UiManager::buildSettingsRenderState(SettingsRenderState& out) const {
     addRow(UiStrings::kSettingTwoFingerGuide,
            m_impl->settingsView.twoFingerGuide ? "On" : "Off",
            true, 16);
-    addRow(UiStrings::kSettingStatsChord,
-           m_impl->settingsView.statsChordIndex == 0 ? "Off"
-           : m_impl->settingsView.statsChordIndex == 1 ? "L1+R1+Touchpad"
-                                                       : "L3+R3",
-           true, 17);
+    // Shortcut rows (Shortcuts tab). Combo row values show a lingering
+    // capture error, the live capture progress ("Hold buttons..." /
+    // "Recording... (<mask>)"), or the formatted button mask. addRow copies
+    // the string immediately, so one shared buffer serves all four combo
+    // rows (same pattern as bitrateValueBuf above).
+    char shortcutValueBuf[96];
+    auto addShortcutComboRow = [&](const char* label, int action, int rowId) {
+        const uint64_t nowUs =
+            static_cast<uint64_t>(sceKernelGetProcessTime());
+        const bool errorLingering =
+            m_impl->shortcutCaptureErrorValid &&
+            m_impl->shortcutCaptureAction == action &&
+            nowUs < m_impl->shortcutCaptureErrorUntilUs;
+        if (errorLingering) {
+            addRow(label, m_impl->shortcutCaptureError, true, rowId, true);
+            return;
+        }
+        if (m_impl->shortcutCaptureActive &&
+            m_impl->shortcutCaptureAction == action) {
+            if (m_impl->shortcutCaptureHeld == 0) {
+                snprintf(shortcutValueBuf, sizeof(shortcutValueBuf),
+                         "Hold buttons...");
+            } else {
+                char heldBuf[64];
+                ml::formatShortcutMask(m_impl->shortcutCaptureHeld, heldBuf,
+                                       static_cast<int>(sizeof(heldBuf)));
+                snprintf(shortcutValueBuf, sizeof(shortcutValueBuf),
+                         "Recording... (%s)", heldBuf);
+            }
+            addRow(label, shortcutValueBuf, true, rowId);
+            return;
+        }
+        ml::formatShortcutMask(m_impl->settingsView.shortcutMasks[action],
+                               shortcutValueBuf,
+                               static_cast<int>(sizeof(shortcutValueBuf)));
+        addRow(label, shortcutValueBuf, true, rowId);
+    };
+    addShortcutComboRow("Exit Shortcut", 0, 17);
+    addRow("Exit Passthrough",
+           m_impl->settingsView.shortcutPassthrough[0] ? "Game-visible"
+                                                       : "Masked",
+           true, 18);
+    addShortcutComboRow("Guide Shortcut", 1, 19);
+    addRow("Guide Passthrough",
+           m_impl->settingsView.shortcutPassthrough[1] ? "Game-visible"
+                                                       : "Masked",
+           true, 20);
+    addShortcutComboRow("Stats Shortcut", 2, 21);
+    addRow("Stats Passthrough",
+           m_impl->settingsView.shortcutPassthrough[2] ? "Game-visible"
+                                                       : "Masked",
+           true, 22);
+    addShortcutComboRow("Mouse Shortcut", 3, 23);
+    addRow("Mouse Passthrough",
+           m_impl->settingsView.shortcutPassthrough[3] ? "Game-visible"
+                                                       : "Masked",
+           true, 24);
 
     out = std::move(state);
     return true;
@@ -1714,6 +1809,26 @@ void UiManager::setSettingsImeResult(bool accepted, const std::string& text) {
     }
     m_impl->settingsView.customBitrateMbps = static_cast<int>(v);
     m_impl->settingsView.bitrateIndex = ui::kBitrateCustom;
+}
+
+// ---------------------------------------------------------------------------
+// Shortcut combo capture (Settings overlay)
+// ---------------------------------------------------------------------------
+
+void UiManager::beginShortcutCapture(int action) {
+    if (m_impl) {
+        m_impl->beginShortcutCapture(action);
+    }
+}
+
+void UiManager::updateShortcutCapture(uint32_t heldButtons) {
+    if (m_impl) {
+        m_impl->updateShortcutCapture(heldButtons);
+    }
+}
+
+bool UiManager::isCapturingShortcut() const {
+    return m_impl && m_impl->shortcutCaptureActive;
 }
 
 void UiManager::openAddHostStatus(const std::string& ipv4, uint16_t port) {
@@ -2103,6 +2218,11 @@ void UiManager::processInput(const UiInput& input) {
 
     // --- Settings overlay: exclusive focus ----------------------------------
     if (m_impl->settingsOverlayOpen) {
+        // Combo capture swallows everything: commits arrive through
+        // updateShortcutCapture, cancellation through the 5 s idle.
+        if (m_impl->shortcutCaptureActive) {
+            return;
+        }
         // While the bitrate ImeDialog (numpad) is active, the system dialog
         // owns all input: swallow everything (including Back) so no overlay
         // state changes underneath it.
@@ -2177,6 +2297,18 @@ void UiManager::processInput(const UiInput& input) {
                 m_impl->pendingIntent = closeIntent;
                 m_impl->followupIntent = UiIntent(UiIntentType::CheckForUpdates);
                 m_impl->settingsOverlayOpen = false;
+                m_impl->pendingSoundIntent = UiSoundIntent::Accept;
+                return;
+            }
+            // Shortcut combo rows (Exit/Guide/Stats/Mouse Shortcut, odd
+            // global ids 17..23) start combo capture on Accept. Capture then
+            // swallows all input until the buttons are released or the 5 s
+            // idle cancels it.
+            if (m_impl->settingsSelectedRow >= 17 &&
+                m_impl->settingsSelectedRow <= 23 &&
+                (m_impl->settingsSelectedRow % 2) == 1) {
+                m_impl->beginShortcutCapture(
+                    (m_impl->settingsSelectedRow - 17) / 2);
                 m_impl->pendingSoundIntent = UiSoundIntent::Accept;
                 return;
             }
@@ -2332,6 +2464,8 @@ void UiManager::processInput(const UiInput& input) {
             m_impl->settingsOverlayOpen = true;
             m_impl->settingsSelectedRow = 0;
             m_impl->settingsSelectedTab = 0;
+            // A fresh Settings session never resumes a stale combo capture.
+            m_impl->resetShortcutCapture();
             m_impl->pendingIntent = UiIntent(UiIntentType::OpenSettings);
             m_impl->pendingSoundIntent = UiSoundIntent::SettingsOpen;
         }
@@ -2382,6 +2516,8 @@ void UiManager::processInput(const UiInput& input) {
             m_impl->settingsOverlayOpen = true;
             m_impl->settingsSelectedRow = 0;
             m_impl->settingsSelectedTab = 0;
+            // A fresh Settings session never resumes a stale combo capture.
+            m_impl->resetShortcutCapture();
             m_impl->pendingIntent = UiIntent(UiIntentType::OpenSettings);
             m_impl->pendingSoundIntent = UiSoundIntent::SettingsOpen;
             return;
@@ -2721,15 +2857,121 @@ void UiManager::Impl::cycleSettingsRow(int rowIndex, int direction) {
     case 16:
         settingsView.twoFingerGuide = !settingsView.twoFingerGuide;
         break;
-    case 17: {
-        // Three options: Off / L1+R1+Touchpad / L3+R3. A cycle.
-        settingsView.statsChordIndex =
-            (settingsView.statsChordIndex + 1) % 3;
+    case 17:
+    case 19:
+    case 21:
+    case 23:
+        // Shortcut combo rows: capture starts on Accept; Left/Right do
+        // nothing (the value is a held-button mask, not a cycle).
         break;
-    }
+    case 18:
+        // Exit passthrough: the host game sees the combo buttons too.
+        settingsView.shortcutPassthrough[0] =
+            !settingsView.shortcutPassthrough[0];
+        break;
+    case 20:
+        // Guide passthrough.
+        settingsView.shortcutPassthrough[1] =
+            !settingsView.shortcutPassthrough[1];
+        break;
+    case 22:
+        // Stats passthrough.
+        settingsView.shortcutPassthrough[2] =
+            !settingsView.shortcutPassthrough[2];
+        break;
+    case 24:
+        // Mouse passthrough.
+        settingsView.shortcutPassthrough[3] =
+            !settingsView.shortcutPassthrough[3];
+        break;
     default:
         break;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Shortcut combo capture (Settings overlay)
+// ---------------------------------------------------------------------------
+
+void UiManager::Impl::resetShortcutCapture() {
+    shortcutCaptureActive = false;
+    shortcutCaptureAction = -1;
+    shortcutCaptureHeld = 0;
+    shortcutCaptureErrorValid = false;
+}
+
+void UiManager::Impl::beginShortcutCapture(int action) {
+    if (action < 0 || action >= ml::kShortcutCount) {
+        return;
+    }
+    shortcutCaptureActive = true;
+    shortcutCaptureAction = action;
+    shortcutCaptureHeld = 0;
+    shortcutCaptureLastActivityUs =
+        static_cast<uint64_t>(sceKernelGetProcessTime());
+    shortcutCaptureErrorValid = false;
+}
+
+void UiManager::Impl::updateShortcutCapture(uint32_t heldButtons) {
+    if (!shortcutCaptureActive) {
+        return;
+    }
+
+    const uint64_t nowUs =
+        static_cast<uint64_t>(sceKernelGetProcessTime());
+
+    // Idle cancel: no button change (press or release) for 5 s ends the
+    // capture without committing.
+    if (nowUs - shortcutCaptureLastActivityUs >= kShortcutCaptureIdleCancelUs) {
+        resetShortcutCapture();
+        return;
+    }
+
+    const uint32_t prev = shortcutCaptureHeld;
+    shortcutCaptureHeld = heldButtons;
+    if (heldButtons != prev) {
+        // Any change refreshes the idle window and clears a stale error.
+        shortcutCaptureLastActivityUs = nowUs;
+        shortcutCaptureErrorValid = false;
+    }
+
+    // Commit happens on the release of all held buttons.
+    if (prev == 0 || heldButtons != 0) {
+        return;
+    }
+
+    if (ml::shortcutButtonCount(prev) < 2) {
+        // Too small: inline error, keep capturing (re-arm; the idle window
+        // restarts from now).
+        snprintf(shortcutCaptureError, sizeof(shortcutCaptureError),
+                 "Hold at least 2 buttons");
+        shortcutCaptureErrorValid = true;
+        shortcutCaptureErrorUntilUs = nowUs + kShortcutCaptureErrorLingerUs;
+        shortcutCaptureLastActivityUs = nowUs;
+        return;
+    }
+
+    // A combo identical to another action's is rejected; the captured
+    // action keeps its old combo. shortcutCaptureAction stays set while the
+    // error lingers so the message renders on that action's row.
+    for (int other = 0; other < ml::kShortcutCount; ++other) {
+        if (other == shortcutCaptureAction) {
+            continue;
+        }
+        if (settingsView.shortcutMasks[other] == prev) {
+            snprintf(shortcutCaptureError, sizeof(shortcutCaptureError),
+                     "Already used by %s", kShortcutActionNames[other]);
+            shortcutCaptureErrorValid = true;
+            shortcutCaptureErrorUntilUs = nowUs + kShortcutCaptureErrorLingerUs;
+            shortcutCaptureActive = false;
+            shortcutCaptureHeld = 0;
+            return;
+        }
+    }
+
+    // Commit into the Settings working copy.
+    settingsView.shortcutMasks[shortcutCaptureAction] = prev;
+    resetShortcutCapture();
 }
 
 } // namespace ui

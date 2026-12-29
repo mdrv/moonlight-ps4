@@ -181,14 +181,15 @@ constexpr const char* kTabHost = "Host";
 /// Title-case label for the Gamepad settings tab (tab strip). Used by the
 /// Settings panel.
 constexpr const char* kTabGamepad = "Gamepad";
+/// Title-case label for the Shortcuts settings tab (tab strip). Used by the
+/// Settings panel.
+constexpr const char* kTabShortcuts = "Shortcuts";
 /// Planned (disabled-row value). Used by the Settings panel.
 constexpr const char* kPlanned = "Planned";
 /// Guide Chord Mode (settings row label). Used by the Settings panel.
 constexpr const char* kSettingGuideChordMode = "Guide Chord Mode";
 /// Touchpad 2-Finger Guide (settings row label). Used by the Settings panel.
 constexpr const char* kSettingTwoFingerGuide = "Touchpad 2-Finger Guide";
-/// In-stream statistics toggle chord (settings row label).
-constexpr const char* kSettingStatsChord = "Stats Chord";
 
 // --- Settings footer --------------------------------------------------------
 /// App name (Settings footer). Used by the Settings panel footer.

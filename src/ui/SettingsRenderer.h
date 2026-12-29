@@ -53,11 +53,11 @@ namespace ui {
 // ---------------------------------------------------------------------------
 
 /// Number of Settings tabs. One tab per former Settings section, in the same
-/// order (Stream, Client, Host, Gamepad).
-constexpr int kSettingsTabCount = 4;
+/// order (Stream, Client, Host, Gamepad, Shortcuts).
+constexpr int kSettingsTabCount = 5;
 
 /// Global row range covered by one Settings tab. Rows are identified by the
-/// global Settings row id space (0..17) that UiManager navigation and
+/// global Settings row id space (0..24) that UiManager navigation and
 /// `SettingsRenderState::selectedIndex` use; each tab shows a contiguous
 /// slice of that space.
 struct SettingsTabRange {
@@ -66,14 +66,15 @@ struct SettingsTabRange {
 };
 
 /// One entry per tab, indexed by tab id (0 = Stream, 1 = Client, 2 = Host,
-/// 3 = Gamepad). Single source of truth for the tab ranges: both the
+/// 3 = Gamepad, 4 = Shortcuts). Single source of truth for the tab ranges: both the
 /// renderer's per-page geometry and UiManager's navigation bounds read this
 /// table, so they can never disagree.
 constexpr SettingsTabRange kSettingsTabRanges[kSettingsTabCount] = {
     {0, 6},    // Stream: Resolution .. Stream Statistics.
     {6, 4},    // Client: Presentation Style .. Auto Update Check.
     {10, 2},   // Host: Speakers, Game Optimization.
-    {12, 6},   // Gamepad: Stick Deadzone .. Stats Chord.
+    {12, 5},   // Gamepad: Stick Deadzone .. Touchpad 2-Finger Guide.
+    {17, 8},   // Shortcuts: Exit Shortcut .. Mouse Passthrough.
 };
 
 /// First global row id on Settings tab `tab`.
@@ -94,6 +95,7 @@ constexpr const char* kSettingsTabLabels[kSettingsTabCount] = {
     UiStrings::kTabClient,
     UiStrings::kTabHost,
     UiStrings::kTabGamepad,
+    UiStrings::kTabShortcuts,
 };
 
 // ---------------------------------------------------------------------------
@@ -185,7 +187,7 @@ private:
     /// starting at the tab's first global row id.
     float rowTop(int rowIndex, int tab) const;
 
-    /// Draw the tab strip (four equal slots under the title; the active tab
+    /// Draw the tab strip (five equal slots under the title; the active tab
     /// gets a selection fill and an accent underline) into `comp`.
     void drawTabStrip(const SettingsRenderState& state, ps4::UiCompositor& comp);
 

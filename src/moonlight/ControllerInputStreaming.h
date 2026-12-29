@@ -42,6 +42,7 @@
 #include <cstdint>
 
 #include "SettingsManager.h"             // ml::GuideChordMode (session-scoped setting)
+#include "Shortcuts.h"                   // ml::ShortcutConfig, ml::Shortcut
 
 namespace ps4 {
 class InputManager;
@@ -62,6 +63,12 @@ enum class ControllerInputStreamingState : uint8_t {
     Active,         ///< Forwarding controller/keyboard/mouse to an active stream.
     Failed          ///< Initialization failed.
 };
+
+/// Shortcut event bits reported by consumeShortcutEvents(). The 250 Hz
+/// polling thread raises them; MoonlightApp consumes them on the main
+/// thread (UiManager lives there).
+constexpr uint32_t kShortcutEventExit = 0x1u;        ///< Exit combo held for 1 s: stop the stream.
+constexpr uint32_t kShortcutEventStatsToggle = 0x2u; ///< Stats combo pressed: toggle the overlay.
 
 // ---------------------------------------------------------------------------
 // ControllerInputStreaming
@@ -127,10 +134,10 @@ public:
     /// Streaming). `mouseEmulationEnabled` is the initial controller-assisted
     /// mouse emulation state (touchpad movement → relative mouse, Cross/Circle
     /// → left/right click). It always starts OFF for a new stream and can be
-    /// toggled in-stream via Options + TouchPad Click.
+    /// toggled in-stream via the configured mouse shortcut.
     /// `swapFaceButtons`: whether Cross/Circle are swapped on the host.
     /// `gyroMotionEnabled`: whether to announce gyro/accel capabilities and stream IMU data.
-    /// `guideChordMode`: synthetic Guide chord behavior for L1 + R1 + Options.
+    /// `guideChordMode`: synthetic Guide chord behavior for the configured guide combo.
     ///   Pulse sends one 80 ms Guide press per chord (default); Hold keeps the
     ///   Guide button pressed while the chord is held, which host-side tools
     ///   that chord on a held PS button (e.g. the mdrv-ds daemon) need to work
@@ -138,10 +145,14 @@ public:
     /// `twoFingerGuide`: when true, a touchpad click pressed with both touch
     ///   points active holds the Guide button until the click is released or a
     ///   finger lifts (mouse emulation OFF only).
+    /// `shortcuts`: the four configurable shortcut combos and their
+    ///   passthrough flags (see Shortcuts.h). Cached for the session; the
+    ///   engine never reads SettingsManager.
     void start(uint32_t sessionGeneration, bool mouseEmulationEnabled,
                bool swapFaceButtons = false, bool gyroMotionEnabled = true,
                GuideChordMode guideChordMode = GuideChordMode::Pulse,
-               bool twoFingerGuide = false);
+               bool twoFingerGuide = false,
+               const ShortcutConfig& shortcuts = ShortcutConfig());
 
     /// Stop forwarding. Sends a neutral controller state and releases all
     /// keys/buttons if the connection is still usable, then resets local
@@ -162,9 +173,15 @@ public:
 
     /// Returns whether controller-assisted mouse emulation is currently
     /// enabled for the active session. Starts OFF and can be toggled in-stream
-    /// via Options + TouchPad Click. Used by MoonlightApp to detect toggles
+    /// via the configured mouse shortcut. Used by MoonlightApp to detect toggles
     /// and drive the in-stream mouse emulation state overlay.
     bool isMouseEmulationEnabled() const;
+
+    /// Drains shortcut requests raised by the polling thread since the last
+    /// call: a bitwise-or of kShortcutEventExit / kShortcutEventStatsToggle
+    /// (0 when none pending). Main-thread only, like the rest of the class
+    /// API.
+    uint32_t consumeShortcutEvents();
 
 private:
     struct Impl;

@@ -36,6 +36,7 @@
 #include "moonlight/HostManager.h"   // ml::Host, ml::HostId, ml::HostAvailability
 #include "moonlight/ApplicationCatalog.h"  // ml::ApplicationInfo, ml::ApplicationCatalogState, ml::ApplicationId
 #include "moonlight/SettingsManager.h"  // ml::PresentationStyle
+#include "moonlight/Shortcuts.h"  // ml::ShortcutConfig (settings shortcut masks)
 
 #include "HostListRenderer.h"  // ui::HostListRenderState (CPU Host List render snapshot)
 #include "HostGridRenderer.h"  // ui::HostGridRenderState (CPU Host List Grid render snapshot)
@@ -185,9 +186,15 @@ struct SettingsViewState {
     /// Synthetic Guide chord mode: 0 = Pulse (one 80 ms press per chord),
     /// 1 = Hold (Guide held while L1 + R1 + Options are held).
     int  guideChordModeIndex = 0;
-    /// In-stream statistics toggle chord: 0 = Off, 1 = L1 + R1 + Touchpad,
-    /// 2 = L3 + R3.
-    int  statsChordIndex = 1;
+    /// Configured shortcut combos (raw ORBIS_PAD_BUTTON_* masks) and their
+    /// passthrough flags, indexed by ml::Shortcut (Exit, Guide, Stats, Mouse).
+    uint32_t shortcutMasks[4] = {
+        ml::ShortcutConfig().exitMask,
+        ml::ShortcutConfig().guideMask,
+        ml::ShortcutConfig().statsMask,
+        ml::ShortcutConfig().mouseMask,
+    };
+    bool shortcutPassthrough[4] = { false, false, false, false };
     /// Touchpad 2-finger Guide hold (mouse emulation OFF only).
     bool twoFingerGuide = false;
     /// Check for updates automatically at startup (manual check unaffected).
@@ -684,6 +691,21 @@ public:
     /// overlay. On accept, parses and validates the value (1..150 Mbps); an
     /// invalid value leaves the previous custom value unchanged.
     void setSettingsImeResult(bool accepted, const std::string& text);
+
+    /// Enters combo-capture mode for the given shortcut action (ml::Shortcut
+    /// index 0..3) while the settings overlay is open. Re-entering while
+    /// already capturing restarts the capture for the new action.
+    void beginShortcutCapture(int action);
+
+    /// Feeds the raw ORBIS_PAD_BUTTON_* mask currently held (any frame while
+    /// capture is active). Commit happens on the release of all held buttons;
+    /// fewer than 2 buttons shows an inline error and re-arms; a combo
+    /// identical to another action's shows an inline error and cancels,
+    /// keeping the old combo; 5 s without any button change cancels.
+    void updateShortcutCapture(uint32_t heldButtons);
+
+    /// True while shortcut combo capture is consuming input.
+    bool isCapturingShortcut() const;
 
     /// Open the Add Host status modal with the given IP/port and a "Checking"
     /// state.
