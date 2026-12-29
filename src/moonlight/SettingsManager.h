@@ -115,6 +115,17 @@ enum class GuideChordMode : uint8_t {
     Hold    ///< Guide held while L1 + R1 + Options are held.
 };
 
+/// In-stream statistics overlay toggle chord (Player 1).
+///
+/// Chooses the button combination that toggles the statistics overlay live
+/// during an active stream (detected in MoonlightApp::pollInput). Off leaves
+/// the overlay governed solely by the stream_statistics setting.
+enum class StreamStatsChord : uint8_t {
+    Off,           ///< No chord; the overlay follows the setting only.
+    L1R1Touchpad,  ///< L1 + R1 + Touchpad click (default).
+    L3R3           ///< L3 + R3 (both stick clicks).
+};
+
 /// Authoritative persistent stream settings.
 struct Settings {
     StreamResolution resolution = StreamResolution::R1080p;
@@ -133,6 +144,10 @@ struct Settings {
     /// When enabled, a non-interactive statistics overlay is shown during an
     /// active stream after the 3-second exit hint expires. Default Off.
     bool             streamStatisticsEnabled = false;
+    /// Chord that toggles the in-stream statistics overlay at any point
+    /// during a stream, regardless of streamStatisticsEnabled. Default
+    /// L1 + R1 + Touchpad click.
+    StreamStatsChord streamStatsChord = StreamStatsChord::L1R1Touchpad;
     /// When true, the host's speakers are muted during a stream (no audio
     /// played on the host). Default Muted.
     bool             muteHostSpeakers = true;

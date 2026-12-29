@@ -280,6 +280,25 @@ bool SettingsManager::initialize() {
             continue;
         }
 
+        // --- stream_stats_chord --------------------------------------------
+        // Optional key. Missing key -> default (L1 + R1 + Touchpad). Known
+        // values: "off", "touchpad" (L1 + R1 + Touchpad click) or
+        // "stickclicks" (L3 + R3). Unknown/corrupt value -> default. Never
+        // fails settings loading.
+        if (strncmp(key, "stream_stats_chord", keyLen) == 0 &&
+            keyLen == 18) {
+            if (strncmp(value, "off", 3) == 0) {
+                m_impl->settings.streamStatsChord = StreamStatsChord::Off;
+            } else if (strncmp(value, "touchpad", 8) == 0) {
+                m_impl->settings.streamStatsChord =
+                    StreamStatsChord::L1R1Touchpad;
+            } else if (strncmp(value, "stickclicks", 11) == 0) {
+                m_impl->settings.streamStatsChord = StreamStatsChord::L3R3;
+            }
+            // Invalid value -> keep default.
+            continue;
+        }
+
         // --- mute_host_speakers --------------------------------------------
         // Optional key. Missing key → default (Muted). Known values: 0 or 1.
         // Unknown/corrupt value → default (Muted). Never fails settings
@@ -479,6 +498,12 @@ bool SettingsManager::save() {
     const char* guideChordMode =
         (m_impl->settings.guideChordMode == GuideChordMode::Hold)
             ? "hold" : "pulse";
+    const char* statsChord =
+        (m_impl->settings.streamStatsChord == StreamStatsChord::Off)
+            ? "off"
+            : (m_impl->settings.streamStatsChord == StreamStatsChord::L3R3)
+                  ? "stickclicks"
+                  : "touchpad";
     const int streamStats = m_impl->settings.streamStatisticsEnabled ? 1 : 0;
     const int muteHost = m_impl->settings.muteHostSpeakers ? 1 : 0;
     const int optimize = m_impl->settings.optimizeGameSettings ? 1 : 0;
@@ -505,6 +530,7 @@ bool SettingsManager::save() {
     fprintf(f, "swap_face_buttons=%d\n", m_impl->settings.swapFaceButtons ? 1 : 0);
     fprintf(f, "gyro_motion=%d\n", m_impl->settings.gyroMotionEnabled ? 1 : 0);
     fprintf(f, "guide_chord_mode=%s\n", guideChordMode);
+    fprintf(f, "stream_stats_chord=%s\n", statsChord);
     fprintf(f, "two_finger_guide=%d\n", m_impl->settings.twoFingerGuide ? 1 : 0);
     fprintf(f, "auto_update_check=%d\n",
             m_impl->settings.autoUpdateCheck ? 1 : 0);

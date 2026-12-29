@@ -711,6 +711,20 @@ void UiManager::beginStreamSession(uint64_t nowMs, bool statsEnabledForSession) 
     m_impl->screen = UiScreen::StreamExitHint;
 }
 
+void UiManager::toggleStreamStatistics() {
+    if (!m_impl || !m_impl->initialized || !m_impl->streamSessionActive) {
+        return;
+    }
+    m_impl->screen = (m_impl->screen == UiScreen::StreamStatistics)
+                         ? UiScreen::StreamEmpty
+                         : UiScreen::StreamStatistics;
+}
+
+bool UiManager::streamStatisticsVisible() const {
+    return m_impl && m_impl->initialized && m_impl->streamSessionActive &&
+           m_impl->screen == UiScreen::StreamStatistics;
+}
+
 void UiManager::startStreamHintTimer() {
     if (!m_impl) {
         return;
@@ -1402,6 +1416,11 @@ bool UiManager::buildSettingsRenderState(SettingsRenderState& out) const {
     addRow(UiStrings::kSettingTwoFingerGuide,
            m_impl->settingsView.twoFingerGuide ? "On" : "Off",
            true, 16);
+    addRow(UiStrings::kSettingStatsChord,
+           m_impl->settingsView.statsChordIndex == 0 ? "Off"
+           : m_impl->settingsView.statsChordIndex == 1 ? "L1+R1+Touchpad"
+                                                       : "L3+R3",
+           true, 17);
 
     out = std::move(state);
     return true;
@@ -2702,6 +2721,12 @@ void UiManager::Impl::cycleSettingsRow(int rowIndex, int direction) {
     case 16:
         settingsView.twoFingerGuide = !settingsView.twoFingerGuide;
         break;
+    case 17: {
+        // Three options: Off / L1+R1+Touchpad / L3+R3. A cycle.
+        settingsView.statsChordIndex =
+            (settingsView.statsChordIndex + 1) % 3;
+        break;
+    }
     default:
         break;
     }

@@ -185,6 +185,9 @@ struct SettingsViewState {
     /// Synthetic Guide chord mode: 0 = Pulse (one 80 ms press per chord),
     /// 1 = Hold (Guide held while L1 + R1 + Options are held).
     int  guideChordModeIndex = 0;
+    /// In-stream statistics toggle chord: 0 = Off, 1 = L1 + R1 + Touchpad,
+    /// 2 = L3 + R3.
+    int  statsChordIndex = 1;
     /// Touchpad 2-finger Guide hold (mouse emulation OFF only).
     bool twoFingerGuide = false;
     /// Check for updates automatically at startup (manual check unaffected).
@@ -732,6 +735,15 @@ public:
 
     /// Begin the stream presentation session.
     void beginStreamSession(uint64_t nowMs, bool statsEnabledForSession);
+
+    /// Toggle the in-stream statistics overlay (StreamStatistics <->
+    /// StreamEmpty) while a stream session is active. No-op otherwise.
+    /// Called from the main thread (MoonlightApp::pollInput chord).
+    void toggleStreamStatistics();
+
+    /// True while a stream session is active and the statistics overlay is
+    /// the current screen.
+    bool streamStatisticsVisible() const;
 
     /// Start the stream exit hint countdown. Called once the first decoded
     /// video frame has been presented, so the hint's 3-second timer begins

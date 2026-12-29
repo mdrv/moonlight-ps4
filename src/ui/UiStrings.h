@@ -187,6 +187,8 @@ constexpr const char* kPlanned = "Planned";
 constexpr const char* kSettingGuideChordMode = "Guide Chord Mode";
 /// Touchpad 2-Finger Guide (settings row label). Used by the Settings panel.
 constexpr const char* kSettingTwoFingerGuide = "Touchpad 2-Finger Guide";
+/// In-stream statistics toggle chord (settings row label).
+constexpr const char* kSettingStatsChord = "Stats Chord";
 
 // --- Settings footer --------------------------------------------------------
 /// App name (Settings footer). Used by the Settings panel footer.

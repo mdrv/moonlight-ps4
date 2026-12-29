@@ -581,6 +581,9 @@ private:
     bool m_streamActive = false;
     /// Timestamp when Options + L3 chord began being held (0 = not held).
     uint64_t m_exitChordHoldStartUs = 0;
+    /// Whether the statistics-toggle chord was held on the previous
+    /// pollInput frame (edge detection for the instant overlay toggle).
+    bool m_statsChordPrevHeld = false;
     /// The decoded frame currently held for presentation (main-thread owned).
     /// Released and re-acquired each render() while streaming.
     ml::DecodedVideoFrame m_heldDecodedFrame;

@@ -57,7 +57,7 @@ namespace ui {
 constexpr int kSettingsTabCount = 4;
 
 /// Global row range covered by one Settings tab. Rows are identified by the
-/// global Settings row id space (0..16) that UiManager navigation and
+/// global Settings row id space (0..17) that UiManager navigation and
 /// `SettingsRenderState::selectedIndex` use; each tab shows a contiguous
 /// slice of that space.
 struct SettingsTabRange {
@@ -73,7 +73,7 @@ constexpr SettingsTabRange kSettingsTabRanges[kSettingsTabCount] = {
     {0, 6},    // Stream: Resolution .. Stream Statistics.
     {6, 4},    // Client: Presentation Style .. Auto Update Check.
     {10, 2},   // Host: Speakers, Game Optimization.
-    {12, 5},   // Gamepad: Stick Deadzone .. Touchpad 2-Finger Guide.
+    {12, 6},   // Gamepad: Stick Deadzone .. Stats Chord.
 };
 
 /// First global row id on Settings tab `tab`.

@@ -1394,6 +1394,49 @@ void MoonlightApp::pollInput() {
     } else {
         m_exitChordHoldStartUs = 0;
     }
+
+    // Statistics-overlay chord: configurable Player 1 chord (default
+    // L1 + R1 + Touchpad click, optionally L3 + R3) toggles the in-stream
+    // statistics overlay live, regardless of the stream_statistics setting.
+    // Instant on chord press; pinned to controller 0 to match P1-only
+    // chords. The chord buttons are still forwarded to the host game (same
+    // as the mouse-assist chord).
+    if (m_streamActive && m_controllerInputStreaming &&
+        m_controllerInputStreaming->isActive() && m_input && m_ui &&
+        m_ui->isInitialized()) {
+        const ml::StreamStatsChord statsChord =
+            m_settingsManager
+                ? m_settingsManager->settings().streamStatsChord
+                : ml::StreamStatsChord::Off;
+        if (statsChord == ml::StreamStatsChord::Off) {
+            m_statsChordPrevHeld = false;
+        } else {
+            bool chordHeld = false;
+            ps4::ControllerState state;
+            if (m_input->latestControllerState(state, 0)) {
+                // Same ORBIS_PAD_BUTTON_* masks as ControllerInputStreaming:
+                // TOUCH_PAD = 0x00100000, L1 = 0x00000400, R1 = 0x00000800,
+                // L3 = 0x00000002, R3 = 0x00000004.
+                constexpr uint32_t kTouchpad = 0x00100000u;
+                constexpr uint32_t kL1 = 0x00000400u;
+                constexpr uint32_t kR1 = 0x00000800u;
+                constexpr uint32_t kL3 = 0x00000002u;
+                constexpr uint32_t kR3 = 0x00000004u;
+                const uint32_t wanted =
+                    (statsChord == ml::StreamStatsChord::L1R1Touchpad)
+                        ? (kL1 | kR1 | kTouchpad)
+                        : (kL3 | kR3);
+                chordHeld = (state.buttons & wanted) == wanted;
+            }
+            if (chordHeld && !m_statsChordPrevHeld) {
+                m_ui->toggleStreamStatistics();
+                diagPrint("[input] stats chord — statistics overlay toggled");
+            }
+            m_statsChordPrevHeld = chordHeld;
+        }
+    } else {
+        m_statsChordPrevHeld = false;
+    }
 }
 
 // Phase 3: Consume completed worker results.
@@ -1926,7 +1969,8 @@ void MoonlightApp::update(float deltaTime) {
     }
 
     // 6b. Update the in-stream statistics display snapshot once per second
-    //     while a stream is active and statistics are enabled. Reads the
+    //     while a stream is active and statistics are enabled or the
+    //     statistics overlay is currently shown (chord-summoned). Reads the
     //     subsystem counters and pushes the computed snapshot to UiManager.
     updateStreamStatistics();
 
@@ -3337,8 +3381,13 @@ void MoonlightApp::updateStreamStatistics() {
     if (!m_streamActive || !m_ui || !m_ui->isInitialized()) {
         return;
     }
-    if (!m_settingsManager ||
-        !m_settingsManager->settings().streamStatisticsEnabled) {
+    // Run while the setting enables statistics OR while the overlay is
+    // currently visible (summoned by the stats chord with the setting off),
+    // so the displayed values stay live in both cases.
+    const bool statsSettingEnabled =
+        m_settingsManager &&
+        m_settingsManager->settings().streamStatisticsEnabled;
+    if (!statsSettingEnabled && !m_ui->streamStatisticsVisible()) {
         return;
     }
 
@@ -6138,6 +6187,9 @@ void MoonlightApp::openSettingsOverlay() {
     view.gyroMotionEnabled = s.gyroMotionEnabled;
     view.guideChordModeIndex =
         (s.guideChordMode == ml::GuideChordMode::Hold) ? 1 : 0;
+    view.statsChordIndex =
+        (s.streamStatsChord == ml::StreamStatsChord::Off) ? 0
+        : (s.streamStatsChord == ml::StreamStatsChord::L3R3) ? 2 : 1;
     view.twoFingerGuide = s.twoFingerGuide;
     view.autoUpdateCheck = s.autoUpdateCheck;
     m_ui->setSettingsView(view);
@@ -6188,6 +6240,11 @@ void MoonlightApp::closeSettingsOverlay(const ui::SettingsViewState& edited) {
     s.guideChordMode = (edited.guideChordModeIndex == 1)
                            ? ml::GuideChordMode::Hold
                            : ml::GuideChordMode::Pulse;
+    s.streamStatsChord = (edited.statsChordIndex == 0)
+                             ? ml::StreamStatsChord::Off
+                             : (edited.statsChordIndex == 2)
+                                   ? ml::StreamStatsChord::L3R3
+                                   : ml::StreamStatsChord::L1R1Touchpad;
     s.twoFingerGuide = edited.twoFingerGuide;
     s.autoUpdateCheck = edited.autoUpdateCheck;
     m_settingsManager->setSettings(s);
