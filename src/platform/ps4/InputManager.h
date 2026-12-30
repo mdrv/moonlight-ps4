@@ -342,6 +342,13 @@ public:
     /// SystemService does not expose the Enter Button Assignment query.
     bool isCrossAccept() const;
 
+    /// Returns the ORBIS_PAD_BUTTON_* mask currently held across ALL
+    /// connected pads (the combined value the poller stores every frame),
+    /// or 0 when no pad state has been read yet. Used by the Settings
+    /// overlay shortcut combo capture, which must see every pad rather
+    /// than only slot 0.
+    uint32_t currentButtons() const;
+
 private:
     struct Impl;
     Impl* m_impl;

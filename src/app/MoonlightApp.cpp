@@ -91,7 +91,7 @@
 #include <pthread.h>
 
 #include <cstdio>         // printf, fflush, snprintf
-#include <cstring>        // memset
+#include <cstring>        // memset, strcmp
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -101,11 +101,10 @@
 static constexpr uint32_t kWidth  = 1920;
 static constexpr uint32_t kHeight = 1080;
 
-/// Fallback background color used if the production background image fails to
-/// decode (dark blue-gray).
-static constexpr uint8_t kFallbackBgR = 0x40;
-static constexpr uint8_t kFallbackBgG = 0x40;
-static constexpr uint8_t kFallbackBgB = 0x40;
+/// Solid background color every UI screen composes onto (pure black).
+static constexpr uint8_t kBackgroundR = 0x00;
+static constexpr uint8_t kBackgroundG = 0x00;
+static constexpr uint8_t kBackgroundB = 0x00;
 
 /// Maximum delta time (seconds) passed to update(). Prevents extreme time
 /// steps after debugging, suspension, or system interruptions.
@@ -536,6 +535,12 @@ AppResult MoonlightApp::initialize() {
     }
     diagPrint("[app] UiManager initialized");
 
+    // Push the persisted shortcut combos so the Help screen and the
+    // in-stream exit hint render the saved configuration.
+    if (m_settingsManager) {
+        m_ui->setShortcuts(m_settingsManager->settings().shortcuts);
+    }
+
     // 9. Initialize the NetworkManager (PS4 Net + NetCtl).
     ps4::NetworkResult netResult = m_network->initialize();
     if (!netResult.succeeded()) {
@@ -921,8 +926,8 @@ AppResult MoonlightApp::initialize() {
             diagPrint("[app] UpdateManager initialize failed (non-fatal)");
         }
     }
-    // 16. Clear the compositor to the fallback background.
-    m_uiCompositor->clear(kFallbackBgR, kFallbackBgG, kFallbackBgB, 255);
+    // 16. Clear the compositor to the solid background.
+    m_uiCompositor->clear(kBackgroundR, kBackgroundG, kBackgroundB, 255);
 
     // Enter initialised state.
     if (!transitionTo(LifecycleState::Initialized)) {
@@ -1344,15 +1349,13 @@ void MoonlightApp::pollInput() {
         }
     }
 
-    // Shortcut combo capture (Settings overlay): feed the raw held-button
-    // mask to the UI once per frame; UiManager renders progress and commits
-    // on release. UI mode only - while streaming, capture never runs.
+    // Shortcut combo capture (Settings overlay): feed the combined held-
+    // button mask of all pads to the UI once per frame; UiManager renders
+    // progress and commits on release. UI mode only - while streaming,
+    // capture never runs.
     if (!m_streamActive && m_ui && m_ui->isInitialized() &&
         m_ui->isCapturingShortcut() && m_input->isInitialized()) {
-        ps4::ControllerState captureState;
-        if (m_input->latestControllerState(captureState, 0)) {
-            m_ui->updateShortcutCapture(captureState.buttons);
-        }
+        m_ui->updateShortcutCapture(m_input->currentButtons());
     }
 
     // Configurable shortcut events raised by the input poller (250 Hz) and
@@ -2093,7 +2096,7 @@ void MoonlightApp::render() {
         if (!m_bootComposed) {
             ui::BootRenderState bootState;
             if (m_ui->buildBootRenderState(bootState)) {
-                m_uiCompositor->clear(kFallbackBgR, kFallbackBgG, kFallbackBgB, 255);
+                m_uiCompositor->clear(kBackgroundR, kBackgroundG, kBackgroundB, 255);
                 m_bootRenderer->render(bootState, *m_uiCompositor);
                 m_uiNeedsStage = true;
                 m_bootComposed = true;
@@ -2118,7 +2121,7 @@ void MoonlightApp::render() {
                 state.message != m_prevPairingState.message ||
                 state.hostName != m_prevPairingState.hostName;
             if (changed) {
-                m_uiCompositor->clear(kFallbackBgR, kFallbackBgG, kFallbackBgB, 255);
+                m_uiCompositor->clear(kBackgroundR, kBackgroundG, kBackgroundB, 255);
                 m_pairingRenderer->renderFull(state, *m_uiCompositor);
                 m_uiNeedsStage = true;
                 m_prevPairingState = state;
@@ -2160,7 +2163,7 @@ void MoonlightApp::render() {
                 !m_prevHelpValid ||
                 state.crossIsAccept != m_prevHelpState.crossIsAccept;
             if (helpChanged) {
-                m_uiCompositor->clear(kFallbackBgR, kFallbackBgG, kFallbackBgB, 255);
+                m_uiCompositor->clear(kBackgroundR, kBackgroundG, kBackgroundB, 255);
                 m_helpRenderer->renderFull(state, *m_uiCompositor);
                 m_uiNeedsStage = true;
                 m_prevHelpState = state;
@@ -2178,7 +2181,7 @@ void MoonlightApp::render() {
             if (resetOpen || m_prevResetConfirmOpen) {
                 if (!resetOpen && m_prevResetConfirmOpen) {
                     // Close transition: restore the underlying Help screen.
-                    m_uiCompositor->clear(kFallbackBgR, kFallbackBgG, kFallbackBgB, 255);
+                    m_uiCompositor->clear(kBackgroundR, kBackgroundG, kBackgroundB, 255);
                     m_helpRenderer->renderFull(state, *m_uiCompositor);
                     m_uiNeedsStage = true;
                     m_prevResetConfirmOpen = false;
@@ -2310,7 +2313,7 @@ void MoonlightApp::render() {
                     overlayChanged;
 
                 if (shouldRecompose) {
-                    m_uiCompositor->clear(kFallbackBgR, kFallbackBgG, kFallbackBgB, 255);
+                    m_uiCompositor->clear(kBackgroundR, kBackgroundG, kBackgroundB, 255);
                     m_hostListRenderer->renderFull(state, *m_uiCompositor);
                     if (settingsOpen && settingsStateValid) {
                         m_settingsRenderer->renderFull(settingsState, *m_uiCompositor);
@@ -2449,7 +2452,7 @@ void MoonlightApp::render() {
                     overlayChanged;
 
                 if (shouldRecompose) {
-                    m_uiCompositor->clear(kFallbackBgR, kFallbackBgG, kFallbackBgB, 255);
+                    m_uiCompositor->clear(kBackgroundR, kBackgroundG, kBackgroundB, 255);
                     m_hostGridRenderer->renderFull(state, *m_uiCompositor);
                     if (settingsOpen && settingsStateValid) {
                         m_settingsRenderer->renderFull(settingsState, *m_uiCompositor);
@@ -2586,7 +2589,7 @@ void MoonlightApp::render() {
                     overlayChanged;
 
                 if (shouldRecompose) {
-                    m_uiCompositor->clear(kFallbackBgR, kFallbackBgG, kFallbackBgB, 255);
+                    m_uiCompositor->clear(kBackgroundR, kBackgroundG, kBackgroundB, 255);
                     m_appListRenderer->renderFull(state, *m_uiCompositor);
                     if (settingsOpen && settingsStateValid) {
                         m_settingsRenderer->renderFull(settingsState, *m_uiCompositor);
@@ -2698,7 +2701,7 @@ void MoonlightApp::render() {
                     overlayChanged;
 
                 if (shouldRecompose) {
-                    m_uiCompositor->clear(kFallbackBgR, kFallbackBgG, kFallbackBgB, 255);
+                    m_uiCompositor->clear(kBackgroundR, kBackgroundG, kBackgroundB, 255);
                     m_appGridRenderer->renderFull(state, *m_uiCompositor);
                     if (settingsOpen && settingsStateValid) {
                         m_settingsRenderer->renderFull(settingsState, *m_uiCompositor);
@@ -3147,7 +3150,8 @@ void MoonlightApp::prepareStreamOverlay() {
     }
     if (baseActive && screen == ui::UiScreen::StreamExitHint) {
         if (hintState.visible != m_prevOverlayHint.visible ||
-            hintState.crossIsAccept != m_prevOverlayHint.crossIsAccept) {
+            hintState.crossIsAccept != m_prevOverlayHint.crossIsAccept ||
+            strcmp(hintState.exitText, m_prevOverlayHint.exitText) != 0) {
             changed = true;
         }
     }
@@ -3196,13 +3200,12 @@ void MoonlightApp::prepareStreamOverlay() {
     if (changed) {
         // Clear the ENTIRE overlay surface to transparent, not just the
         // previous/current overlay bounds. An overlay can draw outside its
-        // declared bounds() (e.g. long hint lines overflowing the fixed hint
-        // panel, or a statistics row count drifting out of bounds()), and
-        // those stale pixels can never be erased by a bounds-based clear -
-        // they persist as ghosts whenever a different overlay is shown. The
-        // clear happens only on a content change (rare) and the whole surface
-        // is staged to WC_GARLIC immediately after, so the full-surface memset
-        // cost is negligible.
+        // declared bounds() (e.g. a statistics row count drifting out of
+        // bounds()), and those stale pixels can never be erased by a
+        // bounds-based clear - they persist as ghosts whenever a different
+        // overlay is shown. The clear happens only on a content change (rare)
+        // and the whole surface is staged to WC_GARLIC immediately after, so
+        // the full-surface memset cost is negligible.
         uint8_t* overlayW = m_overlayCompositor->pixelsWritable();
         const uint32_t opitch = m_overlayCompositor->pitch();
         const uint32_t owidth = m_overlayCompositor->width();
@@ -6225,6 +6228,8 @@ void MoonlightApp::closeSettingsOverlay(const ui::SettingsViewState& edited) {
     if (m_ui) {
         m_ui->setPresentationStyle(s.presentationStyle);
         m_ui->setShowQuitAppDialog(s.showQuitAppDialog);
+        // Mirror the saved combos for the Help screen / exit hint.
+        m_ui->setShortcuts(s.shortcuts);
     }
 
     // Persist to disk.

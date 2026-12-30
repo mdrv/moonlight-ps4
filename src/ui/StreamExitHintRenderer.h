@@ -18,7 +18,7 @@
 // Moonlight client for PlayStation 4 — CPU in-stream exit hint renderer.
 //
 // StreamExitHintRenderer draws the short-lived in-stream exit hint overlay
-// (a rounded dark panel with button glyphs and exit text) into the shared CPU
+// (a rounded dark panel with the formatted exit line) into the shared CPU
 // UiCompositor surface. It consumes a plain StreamExitHintRenderState snapshot
 // produced by UiManager and owns the hint layout geometry and the retained
 // CPU-decoded UI atlas.
@@ -49,6 +49,11 @@ namespace ui {
 struct StreamExitHintRenderState {
     bool visible = false;        ///< Whether the hint is currently shown.
     bool crossIsAccept = true;   ///< System Enter Button Assignment.
+    /// Fully formatted one-line hint text, e.g. "Exit: Options + L3
+    /// (hold 1 s)". Built by UiManager from the saved exit shortcut combo.
+    /// 16 button names need 110 chars; 160 leaves room for the prefix and
+    /// suffix with ample margin.
+    char exitText[160] = {};
 };
 
 // ---------------------------------------------------------------------------

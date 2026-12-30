@@ -1336,4 +1336,8 @@ bool InputManager::isCrossAccept() const {
     return m_impl && m_impl->crossIsAccept;
 }
 
+uint32_t InputManager::currentButtons() const {
+    return m_impl ? m_impl->currentButtons : 0;
+}
+
 } // namespace ps4

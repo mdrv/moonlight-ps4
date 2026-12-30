@@ -33,6 +33,10 @@
 // The PS and Share buttons are reserved by the PS4 OS and are deliberately
 // not representable in a shortcut.
 //
+// The Settings-overlay combo capture (ShortcutCapture) also lives here so
+// the application layer and the UI share one definition of the bindable
+// buttons.
+//
 // Dependencies: C++ standard library subset supported by the PS4 toolchain.
 // =============================================================================
 
@@ -75,6 +79,11 @@ constexpr uint32_t kShortcutButtonAny =
     kBtnL3 | kBtnR3 | kBtnOptions | kBtnUp | kBtnRight | kBtnDown | kBtnLeft |
     kBtnL2 | kBtnR2 | kBtnL1 | kBtnR1 | kBtnTriangle | kBtnCircle | kBtnCross |
     kBtnSquare | kBtnTouchpad;
+
+/// The bits a shortcut capture accepts: the OR of every kBtn* constant
+/// (all 16 bindable buttons). ShortcutCapture::feed drops bits outside
+/// this set so reserved buttons cannot distort a captured combo.
+constexpr uint32_t kShortcutKnownMask = kShortcutButtonAny;
 
 // ---------------------------------------------------------------------------
 // Shortcut configuration
@@ -328,6 +337,167 @@ inline int formatShortcutMask(uint32_t mask, char* out, int cap) {
     }
     return written;
 }
+
+// ---------------------------------------------------------------------------
+// Settings-overlay combo capture state machine
+// ---------------------------------------------------------------------------
+
+/// Result of one ShortcutCapture::feed frame.
+enum class ShortcutCaptureStep : uint8_t {
+    None,       ///< Capture continues; nothing concluded this frame.
+    Commit,     ///< A valid combo was released; mask() holds it.
+    TooFew,     ///< Released without ever holding 2+ buttons; capture re-arms.
+    Duplicate,  ///< The released combo equals another action's; duplicateOf().
+    IdleCancel  ///< No button change within the idle window; capture cancelled.
+};
+
+/// State machine behind the Settings overlay shortcut combo capture. The
+/// application feeds the ORBIS_PAD_BUTTON_* mask currently held (OR of all
+/// pads) once per frame; the commit moment is the transition to no buttons
+/// held. The committed combo is the LAST combination of at least 2 known
+/// buttons held during the capture (the peak); a release that never saw 2+
+/// buttons reports TooFew and stays armed. A released combo equal to
+/// another action's committed combo reports Duplicate (duplicateOf() names
+/// it) and cancels. kIdleCancelUs without any known-button change reports
+/// IdleCancel and cancels.
+///
+/// Arming: the capture opens on the Accept press, so whatever is held on
+/// the first fed frame is ignored until all of it is released; releasing
+/// the Accept button is never an attempt.
+///
+/// Header-only and SDK-free: times are passed in (microseconds) and the
+/// only state is plain integers.
+class ShortcutCapture {
+public:
+    /// Microseconds without any known-button change before a capture
+    /// cancels itself.
+    static constexpr uint64_t kIdleCancelUs = 5000000;
+
+    /// Start (or restart) a capture at nowUs.
+    void begin(uint64_t nowUs) {
+        active_ = true;
+        held_ = 0;
+        prevHeld_ = 0;
+        peakHeld_ = 0;
+        duplicateOf_ = -1;
+        ignore_ = 0;
+        firstFrame_ = true;
+        lastActivityUs_ = nowUs;
+    }
+
+    /// End the capture without a result. The last Commit/Duplicate combo
+    /// (mask(), duplicateOf()) stays readable until the next begin().
+    void reset() {
+        active_ = false;
+        held_ = 0;
+        prevHeld_ = 0;
+        ignore_ = 0;
+        firstFrame_ = false;
+        lastActivityUs_ = 0;
+    }
+
+    /// True while a capture is in progress.
+    bool active() const { return active_; }
+
+    /// Feed one frame. held is the raw button mask (unknown bits are
+    /// dropped), nowUs the current time, action the ml::Shortcut index
+    /// being captured, and masks the committed combo of every action (used
+    /// for the duplicate check). Returns the step that concluded the frame;
+    /// after Commit and Duplicate, mask() (and duplicateOf() for Duplicate)
+    /// hold the result.
+    ShortcutCaptureStep feed(uint32_t held, uint64_t nowUs, int action,
+                             const uint32_t (&masks)[kShortcutCount]) {
+        if (!active_) {
+            return ShortcutCaptureStep::None;
+        }
+
+        // Idle cancel: no known-button change (press or release) within
+        // the window ends the capture without committing.
+        if (nowUs - lastActivityUs_ >= kIdleCancelUs) {
+            reset();
+            return ShortcutCaptureStep::IdleCancel;
+        }
+
+        // Drop bits outside the bindable set so reserved/hardware-only
+        // buttons cannot distort the combo.
+        const uint32_t known = held & kShortcutKnownMask;
+        prevHeld_ = held_;
+        held_ = known;
+        const bool changed = known != prevHeld_;
+        if (changed) {
+            lastActivityUs_ = nowUs;
+        }
+
+        // Arming: the buttons held on the first frame (the Accept press
+        // that opened the capture) are ignored until all are released.
+        if (firstFrame_) {
+            firstFrame_ = false;
+            ignore_ = known;
+        }
+        if (ignore_ != 0) {
+            if ((known & ignore_) == 0) {
+                ignore_ = 0;
+            }
+            return ShortcutCaptureStep::None;
+        }
+
+        // The peak tracks the last time at least 2 known buttons were
+        // held together.
+        if (changed && shortcutButtonCount(known) >= 2) {
+            peakHeld_ = known;
+        }
+
+        // Commit moment: every bindable button was released this frame.
+        if (held_ != 0 || prevHeld_ == 0) {
+            return ShortcutCaptureStep::None;
+        }
+
+        if (peakHeld_ == 0) {
+            // Never 2+ buttons: report TooFew and stay active so the next
+            // attempt re-arms immediately (the idle window restarts now).
+            lastActivityUs_ = nowUs;
+            return ShortcutCaptureStep::TooFew;
+        }
+
+        // A combo identical to another action's is rejected; the captured
+        // action keeps its old combo.
+        for (int other = 0; other < kShortcutCount; ++other) {
+            if (other == action) {
+                continue;
+            }
+            if (masks[other] != 0 && masks[other] == peakHeld_) {
+                duplicateOf_ = other;
+                reset();
+                return ShortcutCaptureStep::Duplicate;
+            }
+        }
+
+        reset();
+        return ShortcutCaptureStep::Commit;
+    }
+
+    /// The committed (Commit) or conflicting (Duplicate) combo. Valid after
+    /// feed returned either step, until the next begin().
+    uint32_t mask() const { return peakHeld_; }
+
+    /// After Duplicate: the ml::Shortcut index whose committed combo equals
+    /// mask(). -1 otherwise.
+    int duplicateOf() const { return duplicateOf_; }
+
+    /// Known buttons currently held (for live "Recording..." display);
+    /// 0 while the opening press is still being released.
+    uint32_t held() const { return ignore_ != 0 ? 0 : held_; }
+
+private:
+    bool active_ = false;          ///< Capture in progress.
+    uint32_t held_ = 0;            ///< Known bits held on the last feed.
+    uint32_t prevHeld_ = 0;        ///< Known bits held on the feed before.
+    uint32_t peakHeld_ = 0;        ///< Last combo of >= 2 known buttons.
+    int duplicateOf_ = -1;         ///< Conflicting action after Duplicate.
+    uint32_t ignore_ = 0;          ///< Opening press: ignored until released.
+    bool firstFrame_ = false;      ///< Next feed is the capture's first.
+    uint64_t lastActivityUs_ = 0;  ///< Time of the last known-button change.
+};
 
 } // namespace ml
 

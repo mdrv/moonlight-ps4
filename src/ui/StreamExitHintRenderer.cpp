@@ -18,7 +18,7 @@
 // OpenOrbis Moonlight client — CPU in-stream exit hint renderer.
 //
 // Implements the StreamExitHintRenderer: draws the short-lived in-stream exit
-// hint overlay (rounded dark panel + Touchpad/R3 button glyphs + "Exit" text)
+// hint overlay (a dark panel wrapping the single formatted exit line)
 // into the shared CPU UiCompositor surface using only fillRect /
 // drawImageSubRect / drawText. It consumes a plain StreamExitHintRenderState
 // snapshot and owns the hint layout geometry and the retained CPU-decoded UI
@@ -40,8 +40,6 @@
 #include "platform/ps4/FontRasterizer.h"
 #include "platform/ps4/PngCpuDecode.h"
 #include "UiTheme.h"
-#include "UiAtlas.h"
-#include "UiStrings.h"
 #include "UiRenderPrimitives.h"
 
 #include <cstdio>    // printf, fflush
@@ -88,9 +86,15 @@ static void adoptPng(ps4::CpuPngImage& png, ps4::CpuImage& img) {
 static constexpr int kFramebufferWidth = 1920;
 static constexpr int kFramebufferHeight = 1080;
 
-/// Hint panel geometry. Fixed size fits the four in-stream hint lines.
-static constexpr int kPanelWidth = 760;
-static constexpr int kPanelHeight = 320;
+/// Hint panel geometry. The panel wraps its single formatted line: the width
+/// is measured at render time (clamped), the height fits one Regular text
+/// line plus vertical padding. The panel is centered horizontally and sits
+/// above the bottom legend area.
+static constexpr int kPanelHPad = 48;
+static constexpr int kPanelVPad = 28;
+static constexpr int kPanelHeight = 104;   // one Regular line + 2 * kPanelVPad
+static constexpr int kPanelMinWidth = 380;
+static constexpr int kPanelMaxWidth = 1600;
 static constexpr int kBottomInset = 120;
 
 // ---------------------------------------------------------------------------
@@ -151,11 +155,12 @@ bool StreamExitHintRenderer::isInitialized() const {
 // ---------------------------------------------------------------------------
 
 ps4::Rect StreamExitHintRenderer::bounds() const {
-    // The hint panel is centered horizontally and placed near the bottom of
-    // the screen, above the bottom legend area. The panel height is fixed.
-    const int panelX = (kFramebufferWidth - kPanelWidth) / 2;
+    // The drawn panel wraps its single text line (render measures the width
+    // and clamps it). This returns the placement region every panel stays
+    // inside: centered horizontally, above the bottom legend area.
+    const int panelX = (kFramebufferWidth - kPanelMaxWidth) / 2;
     const int panelY = kFramebufferHeight - kBottomInset - kPanelHeight;
-    return ps4::Rect{panelX, panelY, kPanelWidth, kPanelHeight};
+    return ps4::Rect{panelX, panelY, kPanelMaxWidth, kPanelHeight};
 }
 
 // ---------------------------------------------------------------------------
@@ -173,76 +178,41 @@ void StreamExitHintRenderer::render(const StreamExitHintRenderState& state,
         return;
     }
 
-    const ps4::Rect panel = bounds();
+    // --- Measure the single formatted line. ---------------------------------
+    float baselineY = 0.0f, lineHeight = 0.0f;
+    m_fonts->getHorizontalLayout(ps4::FontRasterizer::FontFace::Regular,
+                                 baselineY, lineHeight);
+    const float textW = drawInlineGlyphText(comp, *m_fonts, m_atlasImg,
+                                            ps4::FontRasterizer::FontFace::Regular,
+                                            state.exitText, 0.0f, 0.0f, 0.0f,
+                                            0, 0, 0, false);
 
-    // --- Rounded dark panel background (semi-transparent). -----------------
+    // --- Panel wraps the line: measured width (clamped), fixed height. ------
+    int panelW = static_cast<int>(textW) + 2 * kPanelHPad;
+    if (panelW < kPanelMinWidth) {
+        panelW = kPanelMinWidth;
+    }
+    if (panelW > kPanelMaxWidth) {
+        panelW = kPanelMaxWidth;
+    }
+    const int panelX = (kFramebufferWidth - panelW) / 2;
+    const int panelY = kFramebufferHeight - kBottomInset - kPanelHeight;
+
+    // --- Dark panel background (semi-transparent). --------------------------
     // The compositor surface is transparent; this fills only the panel region
     // with a dark translucent color so the decoded video shows through.
-    comp.fillRect(panel.x, panel.y, panel.w, panel.h, 0, 0, 0, UiTheme::kDimAlpha);
+    comp.fillRect(panelX, panelY, panelW, kPanelHeight, 0, 0, 0,
+                  UiTheme::kDimAlpha);
 
-    // --- Content block ------------------------------------------------------
-    // Four left-aligned lines with inline glyphs, centered as a block within
-    // the panel (consistent with the Help screen).
-    const char* kLines[] = {
-        UiStrings::kHelpExitStream,
-        UiStrings::kHelpPsButton,
-        UiStrings::kHelpSelectStart,
-        UiStrings::kHelpMouseEmulation,
-    };
-    const size_t kLineCount = sizeof(kLines) / sizeof(kLines[0]);
-
-    const float glyphSize = UiAtlas::kGlyphSize;
-
-    // --- Measure the block: per-line height and glyph offsets. --------------
-    float lineBaselines[kLineCount];
-    float lineHeights[kLineCount];
-    float lineGlyphYs[kLineCount];
-
-    float blockH = 0.0f;
-    float blockW = 0.0f;
-
-    for (size_t i = 0; i < kLineCount; ++i) {
-        float baselineY = 0.0f, lineHeight = 0.0f;
-        m_fonts->getHorizontalLayout(ps4::FontRasterizer::FontFace::Regular,
-                                     baselineY, lineHeight);
-
-        // Lines with inline glyphs need at least the glyph height.
-        const bool hasGlyph = textHasInlineGlyph(kLines[i]);
-        const float lineH = hasGlyph ? (lineHeight > glyphSize ? lineHeight : glyphSize)
-                                     : lineHeight;
-
-        lineHeights[i] = lineH;
-        lineBaselines[i] = baselineY;
-        // Glyphs are vertically centered relative to the text line (the font's
-        // line height), matching the bottom-legend glyph/text alignment.
-        lineGlyphYs[i] = (lineHeight - glyphSize) * 0.5f;
-
-        const float w = drawInlineGlyphText(comp, *m_fonts, m_atlasImg,
-                                            ps4::FontRasterizer::FontFace::Regular,
-                                            kLines[i], 0.0f, 0.0f, 0.0f,
-                                            0, 0, 0, false);
-        if (w > blockW) {
-            blockW = w;
-        }
-        blockH += lineH;
-    }
-
-    // --- Center the block horizontally and vertically in the panel. ---------
-    const float leftX = panel.x + (panel.w - blockW) * 0.5f;
-    float topY = panel.y + (panel.h - blockH) * 0.5f;
-
-    // --- Draw the block. ----------------------------------------------------
-    for (size_t i = 0; i < kLineCount; ++i) {
-        const float textBaseline = topY + lineBaselines[i];
-        const float glyphY = topY + lineGlyphYs[i];
-
-        drawInlineGlyphText(comp, *m_fonts, m_atlasImg,
-                            ps4::FontRasterizer::FontFace::Regular,
-                            kLines[i], leftX, textBaseline, glyphY,
-                            UiTheme::kTextR, UiTheme::kTextG, UiTheme::kTextB, true);
-
-        topY += lineHeights[i];
-    }
+    // --- Draw the line, centered in the panel. ------------------------------
+    const float leftX =
+        panelX + (static_cast<float>(panelW) - textW) * 0.5f;
+    const float topY =
+        panelY + (static_cast<float>(kPanelHeight) - lineHeight) * 0.5f;
+    drawInlineGlyphText(comp, *m_fonts, m_atlasImg,
+                        ps4::FontRasterizer::FontFace::Regular,
+                        state.exitText, leftX, topY + baselineY, 0.0f,
+                        UiTheme::kTextR, UiTheme::kTextG, UiTheme::kTextB, true);
 }
 
 } // namespace ui

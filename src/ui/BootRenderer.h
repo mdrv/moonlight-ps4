@@ -123,7 +123,6 @@ private:
     // --- State --------------------------------------------------------------
     ps4::FontRasterizer* m_fonts = nullptr;
     ps4::CpuPngImage m_logoImg;
-    ps4::CpuPngImage m_bgImg;
     bool m_initialized = false;
 };
 

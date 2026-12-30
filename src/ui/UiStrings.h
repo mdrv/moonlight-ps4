@@ -123,15 +123,9 @@ constexpr const char* kResetMoonlightConfirm = "Do you really want to reset Moon
 constexpr const char* kHelpInStreamAssignments = "IN-STREAM SHORTCUTS & CONTROLS";
 /// PS/Share reserved note (Help note). Used by the Help screen.
 constexpr const char* kHelpPsShareReserved = "PS and Share buttons on the controller cannot be mapped in-stream (PlayStation OS reserved).";
-/// Exit stream (Help instruction). Used by the Help screen.
-constexpr const char* kHelpExitStream = "Exit Stream: Hold [Options] + [L3] for 1 second";
-/// PS button (in-stream exit hint). Used by the exit hint panel, which is
-/// fixed-width with no wrapping — keep this string short.
-constexpr const char* kHelpPsButton = "Host Guide / Steam Overlay: Press L1 + R1 + [Options]";
-/// PS button (Help screen line). Same length class as the reserved-buttons
-/// note above so the fixed-height help block does not grow; the two Guide
-/// options are rows in Settings, where their labels say what they do.
-constexpr const char* kHelpGuide = "Host Guide: L1 + R1 + [Options]; Hold mode and 2-finger touchpad click (Settings)";
+/// Exit stream / Guide / Stats / Mouse-mode instruction lines are dynamic
+/// (built by UiManager from the saved combos via formatShortcutMask) and live
+/// in HelpRenderState / StreamExitHintRenderState, not here.
 /// SELECT / START buttons (Help instruction). Used by the Help screen.
 constexpr const char* kHelpSelectStart = "Start / Select: Press [Options] for Start, Click [TouchpadL] (Left half) for Select";
 /// DS4 Touchpad click (Help instruction). Used by the Help screen.
@@ -139,8 +133,6 @@ constexpr const char* kHelpTouchpadClick = "DualShock 4 Touchpad: Click [Touchpa
 
 /// Mouse emulation section header.
 constexpr const char* kHelpMouseSection = "MOUSE EMULATION MODE";
-/// Mouse emulation toggle (Help instruction). Used by the Help screen.
-constexpr const char* kHelpMouseEmulation = "Toggle Mouse Mode: Press [Options] + [Touchpad]";
 /// Mouse movement (Help instruction). Used by the Help screen.
 constexpr const char* kHelpMouseMovement = "Move Cursor: 1 finger drag on Touchpad, or Left Stick (hold R2 to speed up)";
 /// Mouse buttons (Help instruction). Used by the Help screen.

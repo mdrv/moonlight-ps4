@@ -28,9 +28,8 @@
 // std::vector<uint8_t> and tests emptiness with `.empty()`. The OpenOrbis
 // CpuImage holds a raw pointer + byte size (to avoid the toolchain libc++
 // <vector> include issue), so emptiness is tested with `rgba == nullptr`.
-// CpuPngImage exposes an `.empty()` method. A drawBackground overload for
-// CpuPngImage is added so the BootRenderer can retain its decoded background
-// as an owning CpuPngImage.
+// CpuPngImage exposes an `.empty()` method so owning decoded images can be
+// passed to the aspect-fit/cover helpers interchangeably with CpuImage.
 // =============================================================================
 
 #include "UiRenderPrimitives.h"
@@ -174,22 +173,6 @@ void drawControllerIndicators(ps4::UiCompositor& comp,
         comp.drawImageSubRect(controllerImg, srcX, 0, 48, 32,
                               dstX, dstY, static_cast<int>(iconW), static_cast<int>(iconH));
     }
-}
-
-void drawBackground(ps4::UiCompositor& comp, const ps4::CpuImage& bg) {
-    if (bg.rgba == nullptr) {
-        return;
-    }
-    // The background is a full-screen 1920×1080 image drawn at the origin.
-    comp.drawImage(bg, 0, 0, 1920, 1080);
-}
-
-void drawBackground(ps4::UiCompositor& comp, const ps4::CpuPngImage& bg) {
-    if (bg.empty()) {
-        return;
-    }
-    // The background is a full-screen 1920×1080 image drawn at the origin.
-    comp.drawImage(bg, 0, 0, 1920, 1080);
 }
 
 // ---------------------------------------------------------------------------

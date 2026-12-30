@@ -88,13 +88,6 @@ bool BootRenderer::initialize(ps4::FontRasterizer* fonts) {
         } else {
             bootDiagPrint("[boot] moonlight_boot.png decode failed (Boot renders without logo)");
         }
-
-        ps4::CpuPngImage bgPng;
-        if (ps4::decodePngToCpu("/app0/assets/images/moonlight_bg.png", bgPng)) {
-            m_bgImg = std::move(bgPng);
-        } else {
-            bootDiagPrint("[boot] moonlight_bg.png decode failed (Boot uses solid background)");
-        }
     }
 
     m_initialized = true;
@@ -104,7 +97,6 @@ bool BootRenderer::initialize(ps4::FontRasterizer* fonts) {
 void BootRenderer::shutdown() {
     m_fonts = nullptr;
     m_logoImg = ps4::CpuPngImage();
-    m_bgImg = ps4::CpuPngImage();
     m_initialized = false;
 }
 
@@ -136,10 +128,7 @@ ps4::Rect BootRenderer::logoRect() const {
 
 void BootRenderer::render(const BootRenderState& state,
                           ps4::UiCompositor& comp) {
-    // 1. Draw the shared background image (falls back to solid color if empty).
-    drawBackground(comp, m_bgImg);
-
-    // 2. If the logo is available, draw it centered on screen at its native
+    // 1. If the logo is available, draw it centered on screen at its native
     //    size. No title/subtitle is shown when the logo is present.
     if (!m_logoImg.empty()) {
         const ps4::Rect logo = logoRect();
@@ -147,7 +136,7 @@ void BootRenderer::render(const BootRenderState& state,
         return;
     }
 
-    // 3. Fallback (no logo / failed to load): draw the title (and any
+    // 2. Fallback (no logo / failed to load): draw the title (and any
     //    subtitle) centered on screen.
     if (!m_fonts) {
         return;

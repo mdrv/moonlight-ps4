@@ -121,13 +121,6 @@ bool HostGridRenderer::initialize(ps4::FontRasterizer* fonts) {
             hostGridDiagPrint("[host-grid] ui_atlas.png decode failed (legend uses textual markers)");
         }
 
-        ps4::CpuPngImage bgPng;
-        if (ps4::decodePngToCpu("/app0/assets/images/moonlight_bg.png", bgPng)) {
-            adoptPng(bgPng, m_bgImg);
-        } else {
-            hostGridDiagPrint("[host-grid] moonlight_bg.png decode failed (screen uses solid background)");
-        }
-
         ps4::CpuPngImage ctrlPng;
         if (ps4::decodePngToCpu("/app0/assets/images/controller.png", ctrlPng)) {
             adoptPng(ctrlPng, m_controllerImg);
@@ -146,16 +139,12 @@ void HostGridRenderer::shutdown() {
     if (m_atlasImg.rgba) {
         free(m_atlasImg.rgba);
     }
-    if (m_bgImg.rgba) {
-        free(m_bgImg.rgba);
-    }
     if (m_controllerImg.rgba) {
         free(m_controllerImg.rgba);
     }
     m_controllerImg = ps4::CpuImage();
     m_hostImg = ps4::CpuImage();
     m_atlasImg = ps4::CpuImage();
-    m_bgImg = ps4::CpuImage();
     m_initialized = false;
 }
 
@@ -292,9 +281,6 @@ ps4::Rect HostGridRenderer::gridViewportBounds() const {
 
 void HostGridRenderer::renderFull(const HostGridRenderState& state,
                                   ps4::UiCompositor& comp) {
-    // Draw the shared background image (falls back to solid color if empty).
-    drawBackground(comp, m_bgImg);
-
     // The grid is clipped to the scrollable grid viewport.
     const ps4::Rect gv = gridViewportBounds();
     if (comp.pushClip(gv)) {
@@ -320,14 +306,10 @@ void HostGridRenderer::drawTopBar(const HostGridRenderState& state, ps4::UiCompo
         return;
     }
 
-    // Restore the background slice for top bar so cards scrolling behind are completely hidden
-    if (m_bgImg.rgba != nullptr) {
-        comp.drawImageSubRect(m_bgImg, 0, 0, 1920, static_cast<int>(UiTheme::kTopBarHeight),
-                              0, 0, 1920, static_cast<int>(UiTheme::kTopBarHeight));
-    } else {
-        comp.fillRect(0, 0, 1920, static_cast<int>(UiTheme::kTopBarHeight),
-                      UiTheme::kBackgroundR, UiTheme::kBackgroundG, UiTheme::kBackgroundB, 255);
-    }
+    // Opaque top-bar backing so cards scrolling behind are completely hidden
+    // (matches the solid screen background).
+    comp.fillRect(0, 0, 1920, static_cast<int>(UiTheme::kTopBarHeight),
+                  UiTheme::kBackgroundR, UiTheme::kBackgroundG, UiTheme::kBackgroundB, 255);
 
     // Title "Hosts" in Title face, positioned at the theme title X and at the
     // theme title Y (relative to the top bar viewport top).
@@ -454,15 +436,12 @@ void HostGridRenderer::drawLegend(const HostGridRenderState& state,
         return;
     }
 
-    // Restore the background slice for the bottom bar so cards scrolling behind are completely hidden
+    // Opaque bottom-bar backing so cards scrolling behind are completely hidden
+    // (matches the solid screen background).
     const int by = static_cast<int>(1080.0f - UiTheme::kBottomLegendHeight);
     const int bh = static_cast<int>(UiTheme::kBottomLegendHeight);
-    if (m_bgImg.rgba != nullptr) {
-        comp.drawImageSubRect(m_bgImg, 0, by, 1920, bh, 0, by, 1920, bh);
-    } else {
-        comp.fillRect(0, by, 1920, bh,
-                      UiTheme::kBackgroundR, UiTheme::kBackgroundG, UiTheme::kBackgroundB, 255);
-    }
+    comp.fillRect(0, by, 1920, bh,
+                  UiTheme::kBackgroundR, UiTheme::kBackgroundG, UiTheme::kBackgroundB, 255);
 
     // Legend entries: Accept, Delete Host, Add Host Manually, Settings.
     LegendEntry entries[4];

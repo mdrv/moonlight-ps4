@@ -692,16 +692,26 @@ public:
     /// invalid value leaves the previous custom value unchanged.
     void setSettingsImeResult(bool accepted, const std::string& text);
 
+    /// Push the persisted shortcut configuration (exit/guide/stats/mouse
+    /// masks) into the manager. The Help screen and the in-stream exit hint
+    /// render from this stored copy so they always show the saved combos,
+    /// independent of the Settings overlay's editable working copy. Call
+    /// once after loading settings at startup and after every settings
+    /// commit.
+    void setShortcuts(const ml::ShortcutConfig& shortcuts);
+
     /// Enters combo-capture mode for the given shortcut action (ml::Shortcut
     /// index 0..3) while the settings overlay is open. Re-entering while
     /// already capturing restarts the capture for the new action.
     void beginShortcutCapture(int action);
 
-    /// Feeds the raw ORBIS_PAD_BUTTON_* mask currently held (any frame while
-    /// capture is active). Commit happens on the release of all held buttons;
-    /// fewer than 2 buttons shows an inline error and re-arms; a combo
-    /// identical to another action's shows an inline error and cancels,
-    /// keeping the old combo; 5 s without any button change cancels.
+    /// Feeds the ORBIS_PAD_BUTTON_* mask currently held across all pads
+    /// (any frame while capture is active). Commit happens when every
+    /// button is released; the committed combo is the last combination of
+    /// at least 2 bindable buttons held during the capture. Fewer than 2
+    /// buttons shows an inline error and re-arms; a combo identical to
+    /// another action's shows an inline error and cancels, keeping the old
+    /// combo; 5 s without any button change cancels.
     void updateShortcutCapture(uint32_t heldButtons);
 
     /// True while shortcut combo capture is consuming input.

@@ -46,9 +46,19 @@ namespace ui {
 
 /// Render snapshot for the CPU Help screen. A plain value copy consumed by
 /// HelpRenderer. UiManager produces it; it is not an authoritative store.
-/// The Help content is static; only the button-assignment glyphs vary.
+/// The shortcut lines are dynamic (rendered from the saved combos); the
+/// remaining content is static, and only the button-assignment glyphs vary.
 struct HelpRenderState {
     bool crossIsAccept = true;   ///< System Enter Button Assignment.
+
+    // Dynamic shortcut lines (built by UiManager via formatShortcutMask).
+    // Longest legal combo is all 16 buttons = 110 display chars; each line
+    // prefix/suffix fits with ample margin in 192 bytes.
+    char exitStreamLine[192] = {};   ///< "Exit Stream: Hold <combo> for 1 second"
+    char guidePressLine[192] = {};   ///< "Host Guide / Steam Overlay: Press <combo>"
+    char guideHoldLine[192] = {};    ///< "Host Guide: <combo>; Hold mode ... (Settings)"
+    char statsLine[192] = {};        ///< "Stats Overlay: Press <combo>"
+    char mouseLine[192] = {};        ///< "Toggle Mouse Mode: Press <combo>"
 };
 
 // ---------------------------------------------------------------------------
@@ -86,7 +96,6 @@ private:
 
     ps4::FontRasterizer* m_fonts = nullptr;
     ps4::CpuImage m_atlasImg;
-    ps4::CpuImage m_bgImg;
     bool m_initialized = false;
 };
 

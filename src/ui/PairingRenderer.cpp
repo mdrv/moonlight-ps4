@@ -104,14 +104,6 @@ bool PairingRenderer::initialize(ps4::FontRasterizer* fonts) {
             printf("[pairing] ui_atlas.png decode failed (legend uses textual markers)\n");
             fflush(stdout);
         }
-
-        ps4::CpuPngImage bgPng;
-        if (ps4::decodePngToCpu("/app0/assets/images/moonlight_bg.png", bgPng)) {
-            adoptPng(bgPng, m_bgImg);
-        } else {
-            printf("[pairing] moonlight_bg.png decode failed (screen uses solid background)\n");
-            fflush(stdout);
-        }
     }
 
     m_initialized = true;
@@ -123,11 +115,7 @@ void PairingRenderer::shutdown() {
     if (m_atlasImg.rgba) {
         free(m_atlasImg.rgba);
     }
-    if (m_bgImg.rgba) {
-        free(m_bgImg.rgba);
-    }
     m_atlasImg = ps4::CpuImage();
-    m_bgImg = ps4::CpuImage();
     m_initialized = false;
 }
 
@@ -201,9 +189,6 @@ ps4::Rect PairingRenderer::bottomLegendBounds() const {
 
 void PairingRenderer::renderFull(const PairingRenderState& state,
                                  ps4::UiCompositor& comp) {
-    // Draw the shared background image (falls back to solid color if empty).
-    drawBackground(comp, m_bgImg);
-
     drawTopBar(comp);
     drawPanel(state, comp);
     drawSeparators(comp);

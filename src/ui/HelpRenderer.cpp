@@ -104,14 +104,6 @@ bool HelpRenderer::initialize(ps4::FontRasterizer* fonts) {
             printf("[help] ui_atlas.png decode failed (legend uses textual markers)\n");
             fflush(stdout);
         }
-
-        ps4::CpuPngImage bgPng;
-        if (ps4::decodePngToCpu("/app0/assets/images/moonlight_bg.png", bgPng)) {
-            adoptPng(bgPng, m_bgImg);
-        } else {
-            printf("[help] moonlight_bg.png decode failed (screen uses solid background)\n");
-            fflush(stdout);
-        }
     }
 
     m_initialized = true;
@@ -123,11 +115,7 @@ void HelpRenderer::shutdown() {
     if (m_atlasImg.rgba) {
         free(m_atlasImg.rgba);
     }
-    if (m_bgImg.rgba) {
-        free(m_bgImg.rgba);
-    }
     m_atlasImg = ps4::CpuImage();
-    m_bgImg = ps4::CpuImage();
     m_initialized = false;
 }
 
@@ -182,9 +170,6 @@ ps4::Rect HelpRenderer::bottomLegendBounds() const {
 
 void HelpRenderer::renderFull(const HelpRenderState& state,
                               ps4::UiCompositor& comp) {
-    // Draw the shared background image (falls back to solid color if empty).
-    drawBackground(comp, m_bgImg);
-
     drawTopBar(comp);
     drawPanel(state, comp);
     drawSeparators(comp);
@@ -222,16 +207,18 @@ void HelpRenderer::drawPanel(const HelpRenderState& state,
         {ps4::FontRasterizer::FontFace::Bold, UiStrings::kHelpInStreamAssignments, 0.0f, 0.0f},
         {ps4::FontRasterizer::FontFace::BoldSmall, UiStrings::kHelpPsShareReserved, 0.0f, 0.0f},
         {ps4::FontRasterizer::FontFace::Regular, nullptr, kSpacerH, 0.0f},
-        {ps4::FontRasterizer::FontFace::Regular, UiStrings::kHelpExitStream, 0.0f, kIndent},
-        {ps4::FontRasterizer::FontFace::Regular, UiStrings::kHelpGuide, 0.0f, kIndent},
+        {ps4::FontRasterizer::FontFace::Regular, state.exitStreamLine, 0.0f, kIndent},
+        {ps4::FontRasterizer::FontFace::Regular, state.guidePressLine, 0.0f, kIndent},
+        {ps4::FontRasterizer::FontFace::Regular, state.guideHoldLine, 0.0f, kIndent},
         {ps4::FontRasterizer::FontFace::Regular, UiStrings::kHelpSelectStart, 0.0f, kIndent},
         {ps4::FontRasterizer::FontFace::Regular, UiStrings::kHelpTouchpadClick, 0.0f, kIndent},
+        {ps4::FontRasterizer::FontFace::Regular, state.statsLine, 0.0f, kIndent},
         {ps4::FontRasterizer::FontFace::Regular, nullptr, kSectionSpacerH, 0.0f},
 
         // Section 2: Mouse Emulation Mode
         {ps4::FontRasterizer::FontFace::Bold, UiStrings::kHelpMouseSection, 0.0f, 0.0f},
         {ps4::FontRasterizer::FontFace::Regular, nullptr, kSpacerH, 0.0f},
-        {ps4::FontRasterizer::FontFace::Regular, UiStrings::kHelpMouseEmulation, 0.0f, kIndent},
+        {ps4::FontRasterizer::FontFace::Regular, state.mouseLine, 0.0f, kIndent},
         {ps4::FontRasterizer::FontFace::Regular, UiStrings::kHelpMouseMovement, 0.0f, kIndent},
         {ps4::FontRasterizer::FontFace::Regular, UiStrings::kHelpMouseButtons, 0.0f, kIndent},
         {ps4::FontRasterizer::FontFace::Regular, UiStrings::kHelpMouseScroll, 0.0f, kIndent},

@@ -124,7 +124,6 @@ private:
     ps4::FontRasterizer* m_fonts = nullptr;
     ps4::CpuImage m_appImg;
     ps4::CpuImage m_atlasImg;
-    ps4::CpuImage m_bgImg;
     ps4::CpuImage m_controllerImg;
     bool m_initialized = false;
 };

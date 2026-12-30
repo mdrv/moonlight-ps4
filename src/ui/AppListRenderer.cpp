@@ -123,13 +123,6 @@ bool AppListRenderer::initialize(ps4::FontRasterizer* fonts) {
             appListDiagPrint("[app-list] ui_atlas.png decode failed (legend uses textual markers)");
         }
 
-        ps4::CpuPngImage bgPng;
-        if (ps4::decodePngToCpu("/app0/assets/images/moonlight_bg.png", bgPng)) {
-            adoptPng(bgPng, m_bgImg);
-        } else {
-            appListDiagPrint("[app-list] moonlight_bg.png decode failed (screen uses solid background)");
-        }
-
         ps4::CpuPngImage ctrlPng;
         if (ps4::decodePngToCpu("/app0/assets/images/controller.png", ctrlPng)) {
             adoptPng(ctrlPng, m_controllerImg);
@@ -148,16 +141,12 @@ void AppListRenderer::shutdown() {
     if (m_atlasImg.rgba) {
         free(m_atlasImg.rgba);
     }
-    if (m_bgImg.rgba) {
-        free(m_bgImg.rgba);
-    }
     if (m_controllerImg.rgba) {
         free(m_controllerImg.rgba);
     }
     m_controllerImg = ps4::CpuImage();
     m_appImg = ps4::CpuImage();
     m_atlasImg = ps4::CpuImage();
-    m_bgImg = ps4::CpuImage();
     m_initialized = false;
 }
 
@@ -262,9 +251,6 @@ ps4::Rect AppListRenderer::cardAreaBounds() const {
 
 void AppListRenderer::renderFull(const AppListRenderState& state,
                                  ps4::UiCompositor& comp) {
-    // Draw the shared background image (falls back to solid color if empty).
-    drawBackground(comp, m_bgImg);
-
     drawTopBar(state, comp);
     drawSeparators(comp);
 

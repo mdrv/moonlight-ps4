@@ -104,17 +104,6 @@ void drawAspectCoverImage(ps4::UiCompositor& comp, const ps4::CpuImage& image,
 void drawAspectCoverImage(ps4::UiCompositor& comp, const ps4::CpuPngImage& image,
                           int dstX, int dstY, int dstW, int dstH);
 
-/// Draw the shared full-screen background image (1920×1080) at the origin.
-/// Does nothing if `bg` is empty. Used by the screen renderers (Host/App
-/// crossbar and grid, Pairing, Boot) as the common background; overlays do not
-/// use it. The caller owns the image.
-void drawBackground(ps4::UiCompositor& comp, const ps4::CpuImage& bg);
-
-/// Overload for runtime app artwork (ps4::CpuPngImage). Structurally identical
-/// to CpuImage; delegates to the same full-screen background draw. Does
-/// nothing if `bg` is empty. The caller owns the image.
-void drawBackground(ps4::UiCompositor& comp, const ps4::CpuPngImage& bg);
-
 // ---------------------------------------------------------------------------
 // Card drawing helpers
 // ---------------------------------------------------------------------------

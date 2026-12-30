@@ -97,11 +97,12 @@ constexpr uint8_t kFooterFillR = 0x15;
 constexpr uint8_t kFooterFillG = 0x4A;
 constexpr uint8_t kFooterFillB = 0x9E;
 
-/// Screen background color (dark blue-gray). Used by HostList, HostGrid,
-/// AppList, AppGrid, and Pairing.
-constexpr uint8_t kBackgroundR = 0x4E;//18;
-constexpr uint8_t kBackgroundG = 0x69;//18;
-constexpr uint8_t kBackgroundB = 0xB9;//24;
+/// Screen background color (solid black). Used by HostList, HostGrid,
+/// AppList, AppGrid, and Pairing for the top-bar / bottom-legend band fills
+/// that must match the compositor's clear color.
+constexpr uint8_t kBackgroundR = 0x00;
+constexpr uint8_t kBackgroundG = 0x00;
+constexpr uint8_t kBackgroundB = 0x00;
 
 /// Panel fill color (dark). Used by Settings, Modal, and AddHost for the
 /// opaque/semi-opaque panel background.

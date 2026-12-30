@@ -55,10 +55,6 @@ static constexpr float kBootDurationSeconds = 2.0f;
 /// Stream exit hint duration (milliseconds).
 static constexpr uint64_t kStreamExitHintDurationMs = 3000;
 
-/// Idle time (microseconds) with no button change before an in-progress
-/// shortcut combo capture cancels itself.
-static constexpr uint64_t kShortcutCaptureIdleCancelUs = 5000000;
-
 /// Time (microseconds) an inline shortcut capture error lingers on its row.
 static constexpr uint64_t kShortcutCaptureErrorLingerUs = 3000000;
 
@@ -325,18 +321,23 @@ struct UiManager::Impl {
     bool hevcAvailable = false;
 
     // --- Shortcut combo capture (Settings overlay) --------------------------
-    // MoonlightApp feeds raw held-button masks per frame; UiManager renders
-    // progress, validates, and commits into settingsView. UiManager never
-    // touches the pad itself.
-    bool shortcutCaptureActive = false;
+    // MoonlightApp feeds the combined held-button mask of all pads per frame
+    // (InputManager::currentButtons); the ShortcutCapture state machine
+    // validates and commits, and UiManager renders progress. The manager
+    // never touches the pad itself.
+    ml::ShortcutCapture capture;          ///< Capture state machine.
     int  shortcutCaptureAction = -1;      ///< ml::Shortcut index being captured.
-    uint32_t shortcutCaptureHeld = 0;     ///< Raw buttons currently held.
-    uint64_t shortcutCaptureLastActivityUs = 0;
     bool shortcutCaptureErrorValid = false;
     char shortcutCaptureError[64] = {0};  ///< Shown inline in the row value.
     /// Error lingers after capture ends; shortcutCaptureAction stays set to
     /// the captured action so the message renders on that action's row.
     uint64_t shortcutCaptureErrorUntilUs = 0;
+
+    // --- Saved shortcut configuration ---------------------------------------
+    /// Copy of the persisted shortcut combos (setShortcuts). The Help screen
+    /// and the in-stream exit hint render from this so they always show the
+    /// saved combos, independent of the Settings overlay's working copy.
+    ml::ShortcutConfig shortcuts;
 
     // --- Help screen state --------------------------------------------------
     /// Whether the Help screen is currently open.
@@ -433,9 +434,10 @@ struct UiManager::Impl {
     /// already capturing restarts the capture for the new action.
     void beginShortcutCapture(int action);
 
-    /// Feed the raw ORBIS_PAD_BUTTON_* mask currently held (any frame while
-    /// capture is active). See UiManager::updateShortcutCapture for the
-    /// commit / error / idle-cancel semantics.
+    /// Feed the combined ORBIS_PAD_BUTTON_* mask currently held across all
+    /// pads (any frame while capture is active). See
+    /// UiManager::updateShortcutCapture for the commit / error /
+    /// idle-cancel semantics.
     void updateShortcutCapture(uint32_t heldButtons);
 
     /// Reset any shortcut combo capture state (fresh Settings open).
@@ -836,6 +838,12 @@ void UiManager::setSettingsView(const SettingsViewState& view) {
     m_impl->settingsView = view;
 }
 
+void UiManager::setShortcuts(const ml::ShortcutConfig& shortcuts) {
+    if (m_impl) {
+        m_impl->shortcuts = shortcuts;
+    }
+}
+
 bool UiManager::isSettingsOpen() const {
     return m_impl && m_impl->settingsOverlayOpen;
 }
@@ -1079,6 +1087,32 @@ bool UiManager::buildHelpRenderState(HelpRenderState& out) const {
     HelpRenderState state;
     state.crossIsAccept = m_impl->crossIsAccept;
 
+    // Dynamic lines render the saved shortcut combos (Shortcuts tab), not
+    // the Settings overlay's editable working copy. A disabled shortcut
+    // renders "Off (set in Settings)" instead of a combo.
+    const ml::ShortcutConfig& sc = m_impl->shortcuts;
+    auto formatComboLine = [](char* out, int cap, const char* prefix,
+                              uint32_t mask, const char* suffix) {
+        if (mask == 0) {
+            snprintf(out, cap, "%sOff (set in Settings)", prefix);
+            return;
+        }
+        char combo[128];   // 16 buttons = 110 display chars + NUL
+        ml::formatShortcutMask(mask, combo, static_cast<int>(sizeof(combo)));
+        snprintf(out, cap, "%s%s%s", prefix, combo, suffix);
+    };
+    formatComboLine(state.exitStreamLine, sizeof(state.exitStreamLine),
+                    "Exit Stream: Hold ", sc.exitMask, " for 1 second");
+    formatComboLine(state.guidePressLine, sizeof(state.guidePressLine),
+                    "Host Guide / Steam Overlay: Press ", sc.guideMask, "");
+    formatComboLine(state.guideHoldLine, sizeof(state.guideHoldLine),
+                    "Host Guide: ", sc.guideMask,
+                    "; Hold mode and 2-finger touchpad click (Settings)");
+    formatComboLine(state.statsLine, sizeof(state.statsLine),
+                    "Stats Overlay: Press ", sc.statsMask, "");
+    formatComboLine(state.mouseLine, sizeof(state.mouseLine),
+                    "Toggle Mouse Mode: Press ", sc.mouseMask, "");
+
     out = std::move(state);
     return true;
 }
@@ -1096,6 +1130,14 @@ bool UiManager::buildStreamExitHintRenderState(StreamExitHintRenderState& out) c
     StreamExitHintRenderState state;
     state.visible = true;
     state.crossIsAccept = m_impl->crossIsAccept;
+
+    // One line rendered from the saved exit combo (setShortcuts), not the
+    // Settings overlay's editable working copy.
+    char combo[128];   // 16 buttons = 110 display chars + NUL
+    ml::formatShortcutMask(m_impl->shortcuts.exitMask, combo,
+                           static_cast<int>(sizeof(combo)));
+    snprintf(state.exitText, sizeof(state.exitText), "Exit: %s (hold 1 s)",
+             combo);
 
     out = std::move(state);
     return true;
@@ -1476,14 +1518,14 @@ bool UiManager::buildSettingsRenderState(SettingsRenderState& out) const {
             addRow(label, m_impl->shortcutCaptureError, true, rowId, true);
             return;
         }
-        if (m_impl->shortcutCaptureActive &&
+        if (m_impl->capture.active() &&
             m_impl->shortcutCaptureAction == action) {
-            if (m_impl->shortcutCaptureHeld == 0) {
+            if (m_impl->capture.held() == 0) {
                 snprintf(shortcutValueBuf, sizeof(shortcutValueBuf),
                          "Hold buttons...");
             } else {
                 char heldBuf[64];
-                ml::formatShortcutMask(m_impl->shortcutCaptureHeld, heldBuf,
+                ml::formatShortcutMask(m_impl->capture.held(), heldBuf,
                                        static_cast<int>(sizeof(heldBuf)));
                 snprintf(shortcutValueBuf, sizeof(shortcutValueBuf),
                          "Recording... (%s)", heldBuf);
@@ -1828,7 +1870,7 @@ void UiManager::updateShortcutCapture(uint32_t heldButtons) {
 }
 
 bool UiManager::isCapturingShortcut() const {
-    return m_impl && m_impl->shortcutCaptureActive;
+    return m_impl && m_impl->capture.active();
 }
 
 void UiManager::openAddHostStatus(const std::string& ipv4, uint16_t port) {
@@ -2220,7 +2262,7 @@ void UiManager::processInput(const UiInput& input) {
     if (m_impl->settingsOverlayOpen) {
         // Combo capture swallows everything: commits arrive through
         // updateShortcutCapture, cancellation through the 5 s idle.
-        if (m_impl->shortcutCaptureActive) {
+        if (m_impl->capture.active()) {
             return;
         }
         // While the bitrate ImeDialog (numpad) is active, the system dialog
@@ -2894,9 +2936,8 @@ void UiManager::Impl::cycleSettingsRow(int rowIndex, int direction) {
 // ---------------------------------------------------------------------------
 
 void UiManager::Impl::resetShortcutCapture() {
-    shortcutCaptureActive = false;
+    capture.reset();
     shortcutCaptureAction = -1;
-    shortcutCaptureHeld = 0;
     shortcutCaptureErrorValid = false;
 }
 
@@ -2904,74 +2945,64 @@ void UiManager::Impl::beginShortcutCapture(int action) {
     if (action < 0 || action >= ml::kShortcutCount) {
         return;
     }
-    shortcutCaptureActive = true;
+    capture.begin(static_cast<uint64_t>(sceKernelGetProcessTime()));
     shortcutCaptureAction = action;
-    shortcutCaptureHeld = 0;
-    shortcutCaptureLastActivityUs =
-        static_cast<uint64_t>(sceKernelGetProcessTime());
     shortcutCaptureErrorValid = false;
 }
 
 void UiManager::Impl::updateShortcutCapture(uint32_t heldButtons) {
-    if (!shortcutCaptureActive) {
+    if (!capture.active()) {
         return;
     }
 
     const uint64_t nowUs =
         static_cast<uint64_t>(sceKernelGetProcessTime());
+    const uint32_t heldBefore = capture.held();
+    const int action = shortcutCaptureAction;
+    const ml::ShortcutCaptureStep step =
+        capture.feed(heldButtons, nowUs, action,
+                     settingsView.shortcutMasks);
 
-    // Idle cancel: no button change (press or release) for 5 s ends the
-    // capture without committing.
-    if (nowUs - shortcutCaptureLastActivityUs >= kShortcutCaptureIdleCancelUs) {
+    switch (step) {
+    case ml::ShortcutCaptureStep::IdleCancel:
+        // No button change for 5 s: full reset, no error.
         resetShortcutCapture();
-        return;
-    }
-
-    const uint32_t prev = shortcutCaptureHeld;
-    shortcutCaptureHeld = heldButtons;
-    if (heldButtons != prev) {
-        // Any change refreshes the idle window and clears a stale error.
-        shortcutCaptureLastActivityUs = nowUs;
-        shortcutCaptureErrorValid = false;
-    }
-
-    // Commit happens on the release of all held buttons.
-    if (prev == 0 || heldButtons != 0) {
-        return;
-    }
-
-    if (ml::shortcutButtonCount(prev) < 2) {
-        // Too small: inline error, keep capturing (re-arm; the idle window
-        // restarts from now).
+        break;
+    case ml::ShortcutCaptureStep::TooFew:
+        // Too small: inline error, keep capturing (the state machine stays
+        // armed and restarts its idle window from now).
         snprintf(shortcutCaptureError, sizeof(shortcutCaptureError),
                  "Hold at least 2 buttons");
         shortcutCaptureErrorValid = true;
         shortcutCaptureErrorUntilUs = nowUs + kShortcutCaptureErrorLingerUs;
-        shortcutCaptureLastActivityUs = nowUs;
-        return;
+        break;
+    case ml::ShortcutCaptureStep::Duplicate: {
+        // A combo identical to another action's is rejected; the captured
+        // action keeps its old combo. shortcutCaptureAction stays set while
+        // the error lingers so the message renders on that action's row.
+        const int other = capture.duplicateOf();
+        snprintf(shortcutCaptureError, sizeof(shortcutCaptureError),
+                 "Already used by %s",
+                 (other >= 0 && other < ml::kShortcutCount)
+                     ? kShortcutActionNames[other]
+                     : "?");
+        shortcutCaptureErrorValid = true;
+        shortcutCaptureErrorUntilUs = nowUs + kShortcutCaptureErrorLingerUs;
+        break;
     }
-
-    // A combo identical to another action's is rejected; the captured
-    // action keeps its old combo. shortcutCaptureAction stays set while the
-    // error lingers so the message renders on that action's row.
-    for (int other = 0; other < ml::kShortcutCount; ++other) {
-        if (other == shortcutCaptureAction) {
-            continue;
+    case ml::ShortcutCaptureStep::Commit:
+        // Commit the released combo into the Settings working copy.
+        settingsView.shortcutMasks[action] = capture.mask();
+        resetShortcutCapture();
+        break;
+    case ml::ShortcutCaptureStep::None:
+    default:
+        // Still holding buttons: any change clears a stale error.
+        if (capture.held() != heldBefore) {
+            shortcutCaptureErrorValid = false;
         }
-        if (settingsView.shortcutMasks[other] == prev) {
-            snprintf(shortcutCaptureError, sizeof(shortcutCaptureError),
-                     "Already used by %s", kShortcutActionNames[other]);
-            shortcutCaptureErrorValid = true;
-            shortcutCaptureErrorUntilUs = nowUs + kShortcutCaptureErrorLingerUs;
-            shortcutCaptureActive = false;
-            shortcutCaptureHeld = 0;
-            return;
-        }
+        break;
     }
-
-    // Commit into the Settings working copy.
-    settingsView.shortcutMasks[shortcutCaptureAction] = prev;
-    resetShortcutCapture();
 }
 
 } // namespace ui
